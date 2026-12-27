@@ -22,3 +22,7 @@ The plugin configuration follows Morphe patch plugin 2.0.0 conventions as observ
 7. If a Samsung listener is already present, the patch intentionally skips attaching. Missing internal APIs fail closed. No notes database or cover cache is written by the extension.
 
 Status: implementation draft, statically grounded in the supplied APK. Compilation, patch application, side-by-side installation and on-device behavior are not yet verified.
+
+## Offline input verifier
+
+From repository root with Python 3.11+, run `python tools/verify_target.py path/to/SamsungNotes-4.4.46.22.apk`. The verifier checks the SHA-256 and six required class-defined DEX members without exporting any APK data. Verified on the supplied input.
