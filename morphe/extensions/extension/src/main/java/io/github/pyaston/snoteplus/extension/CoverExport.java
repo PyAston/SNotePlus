@@ -37,12 +37,24 @@ public final class CoverExport {
 
     public static void install(View preview) {
         if (preview == null || Build.VERSION.SDK_INT < 29) return;
+        // Defer until the native initialization call has returned on the UI thread.
+        UI.post(() -> attach(preview));
+    }
+
+    private static void attach(View preview) {
         try {
             Field field = preview.getClass().getDeclaredField("mCoverPreview");
             field.setAccessible(true);
             View image = (View) field.get(preview);
             // Never replace an existing Samsung long-press action.
-            if (image == null || image.isLongClickable()) return;
+            if (image == null) {
+                Log.w(TAG, "Cover image not initialized");
+                return;
+            }
+            if (image.isLongClickable()) {
+                Log.d(TAG, "Cover image already has a long-click action; preserving it");
+                return;
+            }
             image.setOnLongClickListener(v -> {
                 try {
                     Context context = preview.getContext();
