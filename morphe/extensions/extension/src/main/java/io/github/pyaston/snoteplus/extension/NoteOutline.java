@@ -4,6 +4,17 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.CodingErrorAction;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -56,6 +67,9 @@ public final class NoteOutline {
     private static final String TAG = "SNotePlus-O01"; // Stable tag for old and new diagnostics.
     private static final String PREFS = "snoteplus_outline_v1";
     private static final int THUMBNAIL_MENU_ID = -19001;
+    private static final int REQUEST_EXPORT = 0x6e73;
+    private static final int REQUEST_IMPORT = 0x6e74;
+    private static final WeakHashMap<Activity, TransferRequest> TRANSFERS = new WeakHashMap<>();
     private static final int TOOLBAR_ID = 0x6f534e04;
     private static final String THUMBNAIL_LABEL = "SNotePlus · 笔记大纲";
     private static final WeakHashMap<Activity, WeakReference<Floating>> FLOATING = new WeakHashMap<>();
@@ -219,6 +233,111 @@ public final class NoteOutline {
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private static final class TransferRequest {
+        final WeakReference<Object> composer;
+        final String noteId, baseline, payload;
+        final int code;
+        boolean processing;
+        TransferRequest(Session session, int code, String payload) {
+            composer = new WeakReference<>(session.composer);
+            noteId = session.key;
+            baseline = session.stored;
+            this.code = code;
+            this.payload = payload;
+        }
+    }
+
+    // Hooked at the native fragment result entry. Only the two reserved request codes
+    // are consumed; Samsung's other onActivityResult paths remain unchanged.
+    public static boolean onOutlineFileResult(Object fragment, int request, int result, Intent data) {
+        if (request != REQUEST_EXPORT && request != REQUEST_IMPORT) return false;
+        try {
+            Activity activity = (Activity) call(fragment, "getActivity");
+            if (activity == null) return true;
+            TransferRequest pending = TRANSFERS.get(activity);
+            if (pending == null || pending.code != request) {
+                if (result == Activity.RESULT_OK) Toast.makeText(activity, "大纲文件操作已中断，请重试", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            if (pending.processing) return true;
+            if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
+                TRANSFERS.remove(activity);
+                return true;
+            }
+            pending.processing = true;
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    if (request == REQUEST_EXPORT) {
+                        byte[] bytes = pending.payload.getBytes(StandardCharsets.UTF_8);
+                        try (OutputStream out = activity.getContentResolver().openOutputStream(uri, "wt")) {
+                            if (out == null) throw new IllegalStateException("No output stream");
+                            out.write(bytes);
+                        }
+                        activity.runOnUiThread(() -> {
+                            if (TRANSFERS.get(activity) == pending) TRANSFERS.remove(activity);
+                            if (!activity.isDestroyed()) Toast.makeText(activity, "大纲已导出", Toast.LENGTH_SHORT).show();
+                        });
+                    } else {
+                        OutlineTransfer.Snapshot source;
+                        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                            if (in == null) throw new IllegalStateException("No input stream");
+                            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                            byte[] buffer = new byte[8192];
+                            int size;
+                            while ((size = in.read(buffer)) != -1) {
+                                if (size > OutlineTransfer.MAX_BYTES - bytes.size())
+                                    throw new IllegalArgumentException("Backup exceeds 1 MiB");
+                                bytes.write(buffer, 0, size);
+                            }
+                            String json = StandardCharsets.UTF_8.newDecoder()
+                                .onMalformedInput(CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                .decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+                            if (json.startsWith("\uFEFF")) json = json.substring(1);
+                            source = OutlineBackupCodec.decode(json);
+                        }
+                        final OutlineTransfer.Snapshot snapshot = source;
+                        activity.runOnUiThread(() -> {
+                            if (TRANSFERS.get(activity) == pending) TRANSFERS.remove(activity);
+                            try {
+                                if (activity.isFinishing() || activity.isDestroyed()) return;
+                                Object composer = pending.composer.get();
+                                WeakReference<Floating> ref = FLOATING.get(activity);
+                                Floating f = ref == null ? null : ref.get();
+                                if (composer == null || f == null || f.disposed || f.composer != composer)
+                                    throw new IllegalStateException("Editor changed");
+                                Session target = f.session;
+                                if (target == null) {
+                                    target = new Session(composer, null);
+                                    if (!pending.noteId.equals(target.key)) throw new IllegalStateException("Note changed");
+                                    f.open(target);
+                                }
+                                target.checkNote();
+                                if (!pending.noteId.equals(target.key) || !pending.baseline.equals(target.stored)
+                                    || !target.stored.equals(target.prefs.getString(target.key, "[]")) || target.editing >= 0)
+                                    throw new IllegalStateException("Outline changed while selecting file");
+                                target.previewImport(snapshot);
+                            } catch (Exception e) {
+                                Log.w(TAG, "Import interrupted", e);
+                                Toast.makeText(activity, "笔记或大纲已变化，请重新导入", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Outline file operation failed", e);
+                    activity.runOnUiThread(() -> {
+                        if (TRANSFERS.get(activity) == pending) TRANSFERS.remove(activity);
+                        if (!activity.isDestroyed()) Toast.makeText(activity,
+                            request == REQUEST_EXPORT ? "导出失败，请检查保存位置" : "不是有效的大纲备份，或文件超过 1 MiB",
+                            Toast.LENGTH_LONG).show();
+                    });
+                }
+            }, "SNotePlus-outline-file").start();
+        } catch (Exception e) { Log.w(TAG, "Outline file result failed", e); }
+        return true;
     }
 
     private static Floating floating(Object composer) throws Exception {
@@ -599,7 +718,11 @@ public final class NoteOutline {
 
         void read() throws Exception {
             stored = prefs.getString(key, "[]");
-            JSONArray array = new JSONArray(stored);
+            tree = decodeStored(stored);
+        }
+
+        static OutlineTree decodeStored(String value) throws Exception {
+            JSONArray array = new JSONArray(value);
             ArrayList<OutlineTree.Entry> decoded = new ArrayList<>();
             for (int i = 0; i < array.length(); i++) {
                 JSONObject e = array.getJSONObject(i);
@@ -608,10 +731,20 @@ public final class NoteOutline {
                 boolean collapsed = e.has("collapsed") && e.getBoolean("collapsed");
                 decoded.add(new OutlineTree.Entry(e.getString("title"), e.getString("pageId"), level, collapsed));
             }
-            tree = new OutlineTree(decoded);
+            return new OutlineTree(decoded);
         }
 
-        void save(OutlineTree next) throws Exception {
+        void save(OutlineTree next) throws Exception { persist(next, false, false); }
+
+        String undoKey() { return "transfer.undo:" + key; }
+        String undoExpectedKey() { return "transfer.expected:" + key; }
+
+        boolean canUndoImport() {
+            return prefs.contains(undoKey()) && stored.equals(prefs.getString(undoExpectedKey(), null))
+                && stored.equals(prefs.getString(key, "[]"));
+        }
+
+        void persist(OutlineTree next, boolean keepUndo, boolean clearUndo) throws Exception {
             checkNote();
             if (!stored.equals(prefs.getString(key, "[]")))
                 throw new IllegalStateException("Outline changed in another editor");
@@ -622,8 +755,10 @@ public final class NoteOutline {
                     .put("level", e.level).put("collapsed", e.collapsed));
             }
             String encoded = array.toString();
-            if (!prefs.edit().putString(key, encoded).commit())
-                throw new IllegalStateException("Saving outline failed");
+            SharedPreferences.Editor editor = prefs.edit().putString(key, encoded);
+            if (keepUndo) editor.putString(undoKey(), stored).putString(undoExpectedKey(), encoded);
+            else if (clearUndo || !stored.equals(encoded)) editor.remove(undoKey()).remove(undoExpectedKey());
+            if (!editor.commit()) throw new IllegalStateException("Saving outline failed");
             tree = next;
             stored = encoded;
         }
@@ -693,6 +828,9 @@ public final class NoteOutline {
             owner.gesture(heading, false);
             addButton = icon("plus", "添加当前页标题", () -> edit(-1, -1));
             header.addView(addButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            ImageButton transfer = icon("more", "大纲备份与恢复", null);
+            transfer.setOnClickListener(v -> transferMenu(transfer));
+            header.addView(transfer, new LinearLayout.LayoutParams(dp(48), dp(48)));
             header.addView(icon("close", "关闭大纲", owner::requestClose), new LinearLayout.LayoutParams(dp(48), dp(48)));
             panel.addView(header);
             line(panel);
@@ -741,6 +879,114 @@ public final class NoteOutline {
             panel.addView(footer);
             updateAddLabel();
             refresh();
+        }
+
+        OutlineTransfer.Pages pages() {
+            return new OutlineTransfer.Pages() {
+                public int count() throws Exception { return pageCount(manager()); }
+                public int index(String id) throws Exception { return Session.this.index(id); }
+                public String id(int i) throws Exception { return pageId(manager(), i); }
+            };
+        }
+
+        void transferMenu(View anchorView) {
+            if (!finishEdit()) return;
+            PopupMenu menu = new PopupMenu(activity, anchorView);
+            activePopup = menu;
+            ArrayList<Runnable> actions = new ArrayList<>();
+            addAction(menu, actions, "导出大纲备份", () -> startTransfer(false, false));
+            addAction(menu, actions, "导出 Markdown", () -> startTransfer(false, true));
+            addAction(menu, actions, "导入大纲备份", () -> startTransfer(true, false));
+            if (canUndoImport()) addAction(menu, actions, "撤销上次导入", this::undoImport);
+            menu.setOnMenuItemClickListener(item -> { actions.get(item.getItemId()).run(); return true; });
+            menu.setOnDismissListener(ignored -> { if (activePopup == menu) activePopup = null; });
+            menu.show();
+        }
+
+        void startTransfer(boolean importing, boolean markdown) {
+            try {
+                if (!finishEdit()) return;
+                checkNote();
+                if (!stored.equals(prefs.getString(key, "[]"))) throw new IllegalStateException("Outline changed");
+                if (TRANSFERS.containsKey(activity)) { toast("请完成当前文件操作"); return; }
+                String payload = null;
+                int request = importing ? REQUEST_IMPORT : REQUEST_EXPORT;
+                Intent intent = new Intent(importing ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                if (importing) {
+                    // File managers may expose JSON as application/octet-stream or text/plain.
+                    intent.setType("*/*");
+                } else {
+                    OutlineTransfer.Snapshot data = OutlineTransfer.capture(key, tree, pages());
+                    payload = markdown ? OutlineTransfer.markdown(data) : OutlineBackupCodec.encode(data);
+                    if (payload.getBytes(StandardCharsets.UTF_8).length > OutlineTransfer.MAX_BYTES)
+                        throw new IllegalArgumentException("Backup too large");
+                    String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+                    intent.setType(markdown ? "text/markdown" : "application/json");
+                    intent.putExtra(Intent.EXTRA_TITLE, "SNotePlus-outline-" + stamp + (markdown ? ".md" : ".json"));
+                }
+                TRANSFERS.put(activity, new TransferRequest(this, request, payload));
+                try { activity.startActivityForResult(intent, request); }
+                catch (Exception e) { TRANSFERS.remove(activity); throw e; }
+            } catch (Exception e) { error(e); }
+        }
+
+        boolean sameMapping(OutlineTransfer.Mapped a, OutlineTransfer.Mapped b) {
+            if (a.missing != b.missing || a.sameNote != b.sameNote || a.tree.size() != b.tree.size()) return false;
+            for (int i = 0; i < a.tree.size(); i++)
+                if (!a.tree.get(i).pageId.equals(b.tree.get(i).pageId)) return false;
+            return true;
+        }
+
+        void previewImport(OutlineTransfer.Snapshot source) throws Exception {
+            checkNote();
+            OutlineTransfer.Mapped preview = OutlineTransfer.map(source, key, pages());
+            String baseline = stored;
+            String message = "备份 " + source.tree.size() + " 项，当前大纲 " + tree.size() + " 项。\n";
+            message += preview.sameNote ? "同一本笔记：按页面 ID 恢复。" :
+                "不同笔记：将按备份页码匹配，内容不同可能导致标题指向错误页面。";
+            if (preview.missing > 0) message += "\n" + preview.missing + " 项找不到对应页面，将保留标题并标记失效。";
+            if (tree.size() > 0) message += "\n替换或追加前将保留一次撤销记录。";
+            if (tree.size() + preview.tree.size() > OutlineTree.MAX_ENTRIES) message += "\n追加后超过 500 项，仅可替换。";
+            else if (tree.size() > 0) message += "\n追加会保留全部已有标题，也可能产生重复标题。";
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("导入大纲")
+                .setMessage(message).setNegativeButton("取消", null)
+                .setPositiveButton(tree.size() == 0 ? "导入" : "替换", (d, w) ->
+                    applyImport(source, preview, baseline, false));
+            if (tree.size() > 0 && tree.size() + preview.tree.size() <= OutlineTree.MAX_ENTRIES)
+                builder.setNeutralButton("追加", (d, w) -> applyImport(source, preview, baseline, true));
+            confirmation = builder.create();
+            confirmation.show();
+        }
+
+        void applyImport(OutlineTransfer.Snapshot source, OutlineTransfer.Mapped preview, String baseline, boolean append) {
+            try {
+                checkNote();
+                if (!baseline.equals(stored) || !baseline.equals(prefs.getString(key, "[]")))
+                    throw new IllegalStateException("Outline changed after preview");
+                OutlineTransfer.Mapped mapped = OutlineTransfer.map(source, key, pages());
+                if (!sameMapping(preview, mapped)) { toast("页面已变化，请重新导入"); return; }
+                OutlineTree next = append ? OutlineTransfer.append(tree, mapped.tree) : mapped.tree;
+                persist(next, true, false);
+                refresh();
+                toast("已导入 " + mapped.tree.size() + " 项大纲");
+            } catch (Exception e) { error(e); }
+        }
+
+        void undoImport() {
+            if (!canUndoImport()) { toast("导入后大纲已变化，无法撤销"); return; }
+            confirmation = new AlertDialog.Builder(activity).setTitle("撤销上次导入")
+                .setMessage("恢复导入前的大纲，不会修改笔记页面。")
+                .setNegativeButton("取消", null).setPositiveButton("恢复", (d, w) -> {
+                    try {
+                        if (!canUndoImport()) throw new IllegalStateException("Outline changed");
+                        OutlineTree previous = decodeStored(prefs.getString(undoKey(), "[]"));
+                        persist(previous, false, true);
+                        refresh();
+                        toast("已恢复导入前的大纲");
+                    } catch (Exception e) { error(e); }
+                }).create();
+            confirmation.show();
         }
 
         void updateAddLabel() {

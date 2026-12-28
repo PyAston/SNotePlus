@@ -48,10 +48,15 @@ private object OutlinePageChanged : Fingerprint(
     name = "onPageIndexChanged", returnType = "V", parameters = listOf("I"),
 )
 
+private object OutlineFileResult : Fingerprint(
+    definingClass = COMPOSER_FRAGMENT, name = "onActivityResult", returnType = "V",
+    parameters = listOf("I", "I", "Landroid/content/Intent;"),
+)
+
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
     name = "O01 - Custom note outline (experimental)",
-    description = "O04: native toolbar icon, theme-aware movable and resizable outline, inline title editing, sibling drag ordering, and page navigation. Legacy thumbnail menu is retained.",
+    description = "O07: portable JSON backup and restore, Markdown export, page-aware import preview and undo, plus the O04 floating outline features.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -63,6 +68,16 @@ val outlinePatch = bytecodePatch(
     ))
     extendWith("extensions/snoteplus.mpe")
     execute {
+        // BaseComposerFragment.onActivityResult has three local registers in 4.4.46.22.
+        // Consume only our SAF request codes, before the ordinary composer result pipeline.
+        OutlineFileResult.method.addInstructions(0, """
+            invoke-static/range {p0 .. p3}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onOutlineFileResult(Ljava/lang/Object;IILandroid/content/Intent;)Z
+            move-result v0
+            if-eqz v0, :outline_file_original
+            return-void
+            :outline_file_original
+            nop
+            """)
         val menu = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
         OutlineNativeMenuCreate.method.addInstructions(0, menu)
         OutlineNativeMenuPrepare.method.addInstructions(0, menu)
