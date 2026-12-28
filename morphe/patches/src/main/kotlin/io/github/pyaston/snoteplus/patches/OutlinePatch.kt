@@ -31,7 +31,7 @@ private object OutlineThumbnailClick : Fingerprint(
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
     name = "O01 - Custom note outline (experimental)",
-    description = "Add local named page anchors to the page thumbnail and page list More menus. Does not modify note contents.",
+    description = "O02: local hierarchical outline with expandable subtrees, sibling ordering, promotion and demotion. Opens from page thumbnail and page list More menus. Does not modify note contents.",
     default = false,
 ) {
     compatibleWith(Compatibility(

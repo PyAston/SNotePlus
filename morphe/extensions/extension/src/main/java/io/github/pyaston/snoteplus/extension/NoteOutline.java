@@ -6,7 +6,13 @@ import android.content.SharedPreferences;
 import android.util.Log;
 import android.view.View;
 import android.view.MenuItem;
-import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.util.TypedValue;
+import android.text.TextUtils;
 import android.widget.AdapterView;
 import java.util.List;
 import java.util.Map;
@@ -20,7 +26,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 
 public final class NoteOutline {
-    private static final String TAG = "SNotePlus-O01";
+    private static final String TAG = "SNotePlus-O01"; // Stable tag for old and new diagnostics.
     private static final String PREFS = "snoteplus_outline_v1";
     private static final int THUMBNAIL_MENU_ID = -19001;
     private static final String THUMBNAIL_LABEL = "SNotePlus · 笔记大纲";
@@ -89,9 +95,15 @@ public final class NoteOutline {
     }
 
     private static Object field(Object object, String name) throws Exception {
-        Field f = object.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(object);
+        if (object == null) throw new IllegalArgumentException("Missing host object");
+        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                Field f = type.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(object);
+            } catch (NoSuchFieldException ignored) { }
+        }
+        throw new NoSuchFieldException(name);
     }
 
     private static Object call(Object object, String method) throws Exception {
@@ -109,7 +121,12 @@ public final class NoteOutline {
         final SharedPreferences prefs;
         final String key;
         final String selectedPageId;
-        JSONArray entries;
+        String stored;
+        OutlineTree tree;
+        List<Integer> visible;
+        BaseAdapter adapter;
+        ListView list;
+        AlertDialog outlineDialog;
 
         Session(Object layout) throws Exception {
             this(field(layout, "mPresenter"), (View) call(layout, "getView"), null);
@@ -125,7 +142,6 @@ public final class NoteOutline {
             if (activity == null || activity.isFinishing() || key == null || key.trim().isEmpty())
                 throw new IllegalStateException("No saved note UUID");
             prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
-            entries = new JSONArray(prefs.getString(key, "[]"));
         }
 
         String noteId() throws Exception {
@@ -150,7 +166,7 @@ public final class NoteOutline {
         }
 
         void checkNote() throws Exception {
-            if (activity.isFinishing() || !key.equals(noteId()))
+            if (activity.isFinishing() || activity.isDestroyed() || !key.equals(noteId()))
                 throw new IllegalStateException("Note changed");
         }
 
@@ -158,89 +174,227 @@ public final class NoteOutline {
 
         void error(Exception e) {
             Log.w(TAG, "Outline operation failed", e);
-            toast("大纲操作失败，数据未主动清除");
+            toast("大纲操作失败，请关闭后重试");
         }
 
-        void save(JSONArray next) throws Exception {
+        void read() throws Exception {
+            stored = prefs.getString(key, "[]");
+            JSONArray array = new JSONArray(stored);
+            ArrayList<OutlineTree.Entry> decoded = new ArrayList<>();
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject e = array.getJSONObject(i);
+                // O01 entries lack level and collapsed. Read as expanded roots.
+                int level = e.has("level") ? e.getInt("level") : 0;
+                boolean collapsed = e.has("collapsed") && e.getBoolean("collapsed");
+                decoded.add(new OutlineTree.Entry(e.getString("title"), e.getString("pageId"), level, collapsed));
+            }
+            tree = new OutlineTree(decoded);
+        }
+
+        void save(OutlineTree next) throws Exception {
             checkNote();
-            if (!entries.toString().equals(new JSONArray(prefs.getString(key, "[]")).toString()))
+            if (!stored.equals(prefs.getString(key, "[]")))
                 throw new IllegalStateException("Outline changed in another editor");
-            if (!prefs.edit().putString(key, next.toString()).commit())
+            JSONArray array = new JSONArray();
+            for (int i = 0; i < next.size(); i++) {
+                OutlineTree.Entry e = next.get(i);
+                array.put(new JSONObject().put("title", e.title).put("pageId", e.pageId)
+                    .put("level", e.level).put("collapsed", e.collapsed));
+            }
+            String encoded = array.toString();
+            if (!prefs.edit().putString(key, encoded).commit())
                 throw new IllegalStateException("Saving outline failed");
-            entries = next;
+            tree = next;
+            stored = encoded;
+        }
+
+        int dp(int value) {
+            return Math.round(value * activity.getResources().getDisplayMetrics().density);
+        }
+
+        void refresh() {
+            visible = tree.visible();
+            if (adapter != null) adapter.notifyDataSetChanged();
+            if (outlineDialog != null)
+                outlineDialog.setTitle("笔记大纲 · " + tree.size() + " 项");
+        }
+
+        void changed(OutlineTree next) throws Exception {
+            save(next);
+            refresh();
         }
 
         void show() throws Exception {
             checkNote();
-            // Reload on opening so two editor windows do not show stale data.
-            entries = new JSONArray(prefs.getString(key, "[]"));
-            ArrayList<String> labels = new ArrayList<>();
-            for (int i = 0; i < entries.length(); i++) {
-                JSONObject entry = entries.getJSONObject(i);
-                int page = index(entry.getString("pageId"));
-                labels.add(entry.getString("title") + "  ·  " + (page < 0 ? "页面已删除" : "第 " + (page + 1) + " 页"));
-            }
-            ListView list = new ListView(activity);
-            list.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, labels));
-            AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("笔记大纲")
-                .setMessage(entries.length() == 0 ? "尚无条目，添加页面作为大纲。" : "点击跳转，长按重命名或删除。")
-                .setView(list)
-                .setPositiveButton(selectedPageId == null ? "添加当前页" : "添加此页", (d, w) -> edit(-1))
-                .setNegativeButton("关闭", null)
-                .create();
-            list.setOnItemClickListener((parent, view, pos, id) -> {
-                try {
-                    checkNote();
-                    int page = index(entries.getJSONObject(pos).getString("pageId"));
-                    if (page < 0) { toast("原页面已经删除"); return; }
-                    dialog.dismiss();
-                    presenter.getClass().getMethod("onPageIndexChanged", View.class, int.class)
-                        .invoke(presenter, sourceView, page);
-                } catch (Exception e) { error(e); }
-            });
-            list.setOnItemLongClickListener((parent, view, pos, id) -> {
-                dialog.dismiss();
-                new AlertDialog.Builder(activity).setTitle("管理条目")
-                    .setItems(new String[]{"重命名", "删除"}, (d, w) -> {
-                        if (w == 0) edit(pos);
-                        else new AlertDialog.Builder(activity).setMessage("删除这个大纲条目？不会删除笔记页面。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("删除", (dd, ww) -> {
-                                try {
-                                    JSONArray next = new JSONArray(entries.toString());
-                                    next.remove(pos);
-                                    save(next);
-                                    show();
-                                } catch (Exception e) { error(e); }
-                            }).show();
-                    }).setNegativeButton("取消", null).show();
+            read();
+            refresh();
+            list = new ListView(activity);
+            list.setDividerHeight(0);
+            list.setPadding(dp(8), dp(4), dp(8), dp(4));
+            list.setClipToPadding(false);
+            adapter = new BaseAdapter() {
+                @Override public int getCount() { return visible.size(); }
+                @Override public Object getItem(int pos) { return tree.get(visible.get(pos)); }
+                @Override public long getItemId(int pos) { return visible.get(pos); }
+                @Override public View getView(int pos, View recycled, ViewGroup parent) {
+                    return makeRow(visible.get(pos));
+                }
+            };
+            list.setAdapter(adapter);
+            list.setOnItemClickListener((p, v, pos, id) -> jump(visible.get(pos)));
+            list.setOnItemLongClickListener((p, v, pos, id) -> {
+                manage(visible.get(pos));
                 return true;
             });
-            dialog.show();
+            TextView help = new TextView(activity);
+            help.setText("点击标题跳转 · 点击三角展开/折叠 · 长按管理");
+            help.setTextSize(13);
+            help.setPadding(dp(20), dp(4), dp(20), dp(12));
+            TextView empty = new TextView(activity);
+            empty.setText("尚无大纲，点击下方按钮添加。");
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(20), dp(16), dp(20), dp(16));
+            LinearLayout panel = new LinearLayout(activity);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.addView(help);
+            android.widget.FrameLayout frame = new android.widget.FrameLayout(activity);
+            frame.addView(list, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            frame.addView(empty, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            list.setEmptyView(empty);
+            int available = activity.getResources().getDisplayMetrics().heightPixels;
+            panel.addView(frame, new LinearLayout.LayoutParams(-1, Math.min(dp(340), Math.max(dp(120), available / 2))));
+            outlineDialog = new AlertDialog.Builder(activity)
+                .setTitle("笔记大纲 · " + tree.size() + " 项")
+                .setView(panel)
+                .setPositiveButton(selectedPageId == null ? "添加当前页" : "添加此页", null)
+                .setNegativeButton("关闭", null)
+                .create();
+            outlineDialog.setOnShowListener(d -> outlineDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> edit(-1, -1)));
+            outlineDialog.show();
         }
 
-        void edit(int position) {
+        View makeRow(int i) {
+            OutlineTree.Entry entry = tree.get(i);
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(52));
+            row.setPadding(dp(4 + entry.level * 12), dp(4), dp(8), dp(4));
+            TypedValue background = new TypedValue();
+            if (activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, background, true)
+                    && background.resourceId != 0) row.setBackgroundResource(background.resourceId);
+            TextView arrow = new TextView(activity);
+            boolean hasChildren = tree.hasChildren(i);
+            arrow.setGravity(Gravity.CENTER);
+            arrow.setTextSize(19);
+            arrow.setText(hasChildren ? (entry.collapsed ? "▸" : "▾") : "·");
+            if (hasChildren) {
+                arrow.setContentDescription(entry.collapsed ? "展开 " + entry.title : "折叠 " + entry.title);
+                arrow.setOnClickListener(v -> {
+                    try { changed(tree.toggle(i)); } catch (Exception e) { error(e); }
+                });
+            }
+            row.addView(arrow, new LinearLayout.LayoutParams(dp(36), dp(44)));
+            TextView title = new TextView(activity);
+            title.setText(entry.title);
+            title.setTextSize(16);
+            title.setMaxLines(2);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView number = new TextView(activity);
+            number.setTextSize(12);
+            number.setPadding(dp(8), 0, 0, 0);
+            try {
+                int page = index(entry.pageId);
+                number.setText(page < 0 ? "已删除" : "P" + (page + 1));
+            } catch (Exception e) { number.setText("未知页"); }
+            row.addView(number, new LinearLayout.LayoutParams(-2, -2));
+            row.setOnClickListener(v -> jump(i));
+            row.setOnLongClickListener(v -> { manage(i); return true; });
+            return row;
+        }
+
+        void jump(int i) {
             try {
                 checkNote();
-                final String pageId;
+                int page = index(tree.get(i).pageId);
+                if (page < 0) { toast("原页面已经删除"); return; }
+                presenter.getClass().getMethod("onPageIndexChanged", View.class, int.class)
+                    .invoke(presenter, sourceView, page);
+                outlineDialog.dismiss();
+            } catch (Exception e) { error(e); }
+        }
+
+        void manage(int i) {
+            OutlineTree.Entry entry = tree.get(i);
+            ArrayList<String> labels = new ArrayList<>();
+            ArrayList<Runnable> actions = new ArrayList<>();
+            labels.add("重命名"); actions.add(() -> edit(i, -1));
+            if (tree.size() < OutlineTree.MAX_ENTRIES && entry.level < OutlineTree.MAX_LEVEL) {
+                labels.add(selectedPageId == null ? "添加子目录（当前页）" : "添加子目录（选中页）");
+                actions.add(() -> edit(-1, i));
+            }
+            if (tree.previousSibling(i) >= 0) {
+                labels.add("同级上移"); actions.add(() -> applyMove(i, 0));
+            }
+            if (tree.nextSibling(i) >= 0) {
+                labels.add("同级下移"); actions.add(() -> applyMove(i, 1));
+            }
+            if (tree.parent(i) >= 0) {
+                labels.add("升一级"); actions.add(() -> applyMove(i, 2));
+            }
+            if (tree.canIndent(i)) {
+                labels.add("降一级"); actions.add(() -> applyMove(i, 3));
+            }
+            labels.add("删除标题（保留子目录）");
+            actions.add(() -> new AlertDialog.Builder(activity)
+                .setTitle("删除大纲标题")
+                .setMessage("只删除这个标题。子目录将提升一级，不会删除笔记页面。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, w) -> {
+                    try { changed(tree.delete(i)); } catch (Exception e) { error(e); }
+                }).show());
+            new AlertDialog.Builder(activity).setTitle(entry.title)
+                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
+                .setNegativeButton("取消", null).show();
+        }
+
+        void applyMove(int i, int action) {
+            try {
+                OutlineTree next;
+                switch (action) {
+                    case 0: next = tree.moveUp(i); break;
+                    case 1: next = tree.moveDown(i); break;
+                    case 2: next = tree.outdent(i); break;
+                    case 3: next = tree.indent(i); break;
+                    default: throw new IllegalArgumentException("Unknown move");
+                }
+                changed(next);
+            } catch (Exception e) { error(e); }
+        }
+
+        void edit(int position, int parent) {
+            try {
+                checkNote();
+                final String anchor;
                 EditText input = new EditText(activity);
                 input.setSingleLine(true);
                 input.setHint("输入标题");
                 if (position >= 0) {
-                    JSONObject old = entries.getJSONObject(position);
-                    pageId = old.getString("pageId");
-                    input.setText(old.getString("title"));
+                    OutlineTree.Entry old = tree.get(position);
+                    anchor = old.pageId;
+                    input.setText(old.title);
                 } else {
-                    if (entries.length() >= 500) { toast("已达到 500 条上限"); return; }
+                    if (tree.size() >= OutlineTree.MAX_ENTRIES) { toast("已达到 500 条上限"); return; }
                     int page = selectedPageId == null ? (Integer) call(composer, "getCurrentPageIndex") : index(selectedPageId);
-                    pageId = pageId(manager(), page);
-                    if (pageId == null || pageId.isEmpty()) throw new IllegalStateException("No page ID");
+                    anchor = pageId(manager(), page);
+                    if (anchor == null || anchor.isEmpty()) throw new IllegalStateException("No page ID");
                     input.setText("第 " + (page + 1) + " 页");
                 }
                 input.selectAll();
                 AlertDialog edit = new AlertDialog.Builder(activity)
-                    .setTitle(position < 0 ? "添加大纲条目" : "重命名")
+                    .setTitle(position >= 0 ? "重命名" : parent < 0 ? "添加一级标题" : "添加子目录")
                     .setView(input).setNegativeButton("取消", null)
                     .setPositiveButton("保存", null).create();
                 edit.setOnShowListener(d -> edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -249,12 +403,9 @@ public final class NoteOutline {
                         if (title.isEmpty() || title.length() > 120) {
                             input.setError("请输入 1–120 字符"); return;
                         }
-                        JSONArray next = new JSONArray(entries.toString());
-                        JSONObject entry = new JSONObject().put("title", title).put("pageId", pageId);
-                        if (position < 0) next.put(entry); else next.put(position, entry);
-                        save(next);
+                        if (position < 0 && index(anchor) < 0) { input.setError("所选页面已删除"); return; }
+                        changed(position < 0 ? tree.add(parent, title, anchor) : tree.rename(position, title));
                         edit.dismiss();
-                        show();
                     } catch (Exception e) { error(e); }
                 }));
                 edit.show();
