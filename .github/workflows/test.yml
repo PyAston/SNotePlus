@@ -21,3 +21,8 @@ jobs:
           gradle-version: '8.10.2'
       - name: Run unit tests
         run: gradle --no-daemon test
+      - name: Test O18 handwriting-link model
+        run: |
+          mkdir -p build/o18-test
+          javac -d build/o18-test morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/HandwritingLink.java morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/HandwritingLinkIndex.java morphe/tests/HandwritingLinkTest.java
+          java -cp build/o18-test io.github.pyaston.snoteplus.extension.HandwritingLinkTest
