@@ -79,8 +79,9 @@ val outlinePatch = bytecodePatch(
             nop
             """)
         val menu = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
-        OutlineNativeMenuCreate.method.addInstructions(0, menu)
-        OutlineNativeMenuPrepare.method.addInstructions(0, menu)
+        val o18Probe = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
+        OutlineNativeMenuCreate.method.addInstructions(0, menu + "\n" + o18Probe)
+        OutlineNativeMenuPrepare.method.addInstructions(0, menu + "\n" + o18Probe)
         OutlinePageChanged.method.addInstructions(0,
             "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onPageChanged(Ljava/lang/Object;I)V")
         val ready = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReady(Ljava/lang/Object;)V"
