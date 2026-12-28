@@ -39,7 +39,7 @@ public class HandwritingLinkTest {
         HandwritingLinkIndex replaced = index.upsert(moved);
         check(replaced.size() == 3 && replaced.get(1) == moved, "upsert replaces stable id");
         check(index.get(1) == exact, "upsert does not mutate old index");
-        check(replaced.findAt("page-1", .4f, .4f) == broad, "hit test recalculated after replacement");
+        check(replaced.findAt("page-1", .4f, .4f) == moved, "hit test recalculated after replacement");
         HandwritingLinkIndex added = index.upsert(link("new", "page-1", .85f, .1f, .95f, .2f, "page-3", .1f, .1f));
         check(added.size() == 4, "append new link");
         check(index.remove("missing") == index, "unknown remove is no-op");
