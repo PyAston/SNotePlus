@@ -22,7 +22,12 @@ public final class HandwritingLinkProbe {
 
     public static void onNativeMenu(Object fragment, Menu menu) {
         try {
-            if (menu == null) return;
+            if (menu == null) {
+                Log.w(TAG, "onNativeMenu called with null menu");
+                return;
+            }
+            Log.i(TAG, "onNativeMenu reached; menuSize=" + menu.size()
+                    + ", fragment=" + (fragment == null ? "null" : fragment.getClass().getName()));
             Activity activity = (Activity) call(fragment, "getActivity");
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             MenuItem item = menu.findItem(MENU_ID);
@@ -31,7 +36,15 @@ public final class HandwritingLinkProbe {
                 item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
                 item.setContentDescription("诊断三星原生套索选区");
             }
+            item.setTitle("O18 读取套索选区");
+            item.setIcon(android.R.drawable.ic_menu_search);
+            item.setVisible(true);
+            item.setEnabled(true);
+            Log.i(TAG, "diagnostic menu item installed; id=" + MENU_ID
+                    + ", title=" + item.getTitle() + ", order=" + item.getOrder());
             item.setOnMenuItemClickListener(ignored -> {
+                Log.i(TAG, "diagnostic menu item clicked");
+                Toast.makeText(activity, "O18 点击事件已触发", Toast.LENGTH_SHORT).show();
                 try {
                     Object view = field(fragment, "mComposerView");
                     Object composer = call(view, "getPresenter");
