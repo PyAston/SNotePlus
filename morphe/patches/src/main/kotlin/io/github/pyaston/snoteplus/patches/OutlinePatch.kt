@@ -43,6 +43,11 @@ private object OutlineNativeMenuPrepare : Fingerprint(
     parameters = listOf("Landroid/view/Menu;"),
 )
 
+private object OutlineNativeMenuItemSelected : Fingerprint(
+    definingClass = COMPOSER_FRAGMENT, name = "onOptionsItemSelected", returnType = "Z",
+    parameters = listOf("Landroid/view/MenuItem;"),
+)
+
 private object OutlinePageChanged : Fingerprint(
     definingClass = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/composer/AbsComposerViewPresenter;",
     name = "onPageIndexChanged", returnType = "V", parameters = listOf("I"),
@@ -82,6 +87,17 @@ val outlinePatch = bytecodePatch(
         val o18Probe = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
         OutlineNativeMenuCreate.method.addInstructions(0, menu + "\n" + o18Probe)
         OutlineNativeMenuPrepare.method.addInstructions(0, menu + "\n" + o18Probe)
+        // Samsung routes this toolbar item through the fragment callback;
+        // MenuItem.OnMenuItemClickListener is not dispatched on this path.
+        OutlineNativeMenuItemSelected.method.addInstructions(0, """
+            invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenuItem(Ljava/lang/Object;Landroid/view/MenuItem;)Z
+            move-result v0
+            if-eqz v0, :o18_native_original
+            const/4 v0, 0x1
+            return v0
+            :o18_native_original
+            nop
+            """)
         OutlinePageChanged.method.addInstructions(0,
             "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onPageChanged(Ljava/lang/Object;I)V")
         val ready = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReady(Ljava/lang/Object;)V"
