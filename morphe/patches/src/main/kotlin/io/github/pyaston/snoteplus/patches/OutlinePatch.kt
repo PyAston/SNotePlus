@@ -33,10 +33,25 @@ private object OutlineComposerInit : Fingerprint(definingClass = COMPOSER, name 
 private object OutlineComposerResume : Fingerprint(definingClass = COMPOSER, name = "onResume", returnType = "V", parameters = emptyList())
 private object OutlineComposerRelease : Fingerprint(definingClass = COMPOSER, name = "releaseView", returnType = "V", parameters = listOf("Z", "Z"))
 
+private const val COMPOSER_FRAGMENT = "Lcom/samsung/android/support/senl/nt/composer/main/base/view/BaseComposerFragment;"
+private object OutlineNativeMenuCreate : Fingerprint(
+    definingClass = COMPOSER_FRAGMENT, name = "onCreateFragmentOptionMenu", returnType = "V",
+    parameters = listOf("Landroid/view/Menu;", "Lcom/samsung/android/support/senl/nt/base/winset/view/toolbar/IMenuInflater;"),
+)
+private object OutlineNativeMenuPrepare : Fingerprint(
+    definingClass = COMPOSER_FRAGMENT, name = "onPrepareFragmentOptionMenu", returnType = "V",
+    parameters = listOf("Landroid/view/Menu;"),
+)
+
+private object OutlinePageChanged : Fingerprint(
+    definingClass = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/composer/AbsComposerViewPresenter;",
+    name = "onPageIndexChanged", returnType = "V", parameters = listOf("I"),
+)
+
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
     name = "O01 - Custom note outline (experimental)",
-    description = "O03: non-modal floating outline with a top-right toggle, hierarchical editing and page navigation. Legacy thumbnail menu still opens the panel. Does not modify note contents.",
+    description = "O04: native toolbar icon, theme-aware movable and resizable outline, inline title editing, sibling drag ordering, and page navigation. Legacy thumbnail menu is retained.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -48,6 +63,11 @@ val outlinePatch = bytecodePatch(
     ))
     extendWith("extensions/snoteplus.mpe")
     execute {
+        val menu = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
+        OutlineNativeMenuCreate.method.addInstructions(0, menu)
+        OutlineNativeMenuPrepare.method.addInstructions(0, menu)
+        OutlinePageChanged.method.addInstructions(0,
+            "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onPageChanged(Ljava/lang/Object;I)V")
         val ready = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReady(Ljava/lang/Object;)V"
         OutlineComposerInit.method.addInstructions(0, ready)
         OutlineComposerResume.method.addInstructions(0, ready)

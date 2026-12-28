@@ -150,6 +150,24 @@ final class OutlineTree {
         return swap(i, sibling, end(sibling));
     }
 
+    /** Drag to another sibling's position, keeping each complete subtree intact. */
+    OutlineTree moveSiblingTo(int from, int target) {
+        if (from == target) return this;
+        if (parent(from) != parent(target)) throw new IllegalArgumentException("Different parents");
+        Entry moving = get(from), destination = get(target);
+        boolean down = from < target;
+        OutlineTree next = this;
+        int i = from;
+        while (true) {
+            int sibling = down ? next.nextSibling(i) : next.previousSibling(i);
+            if (sibling < 0) throw new IllegalStateException("Unreachable sibling");
+            boolean done = next.get(sibling) == destination;
+            next = down ? next.moveDown(i) : next.moveUp(i);
+            i = next.entries.indexOf(moving);
+            if (done) return next;
+        }
+    }
+
     /** Swap two adjacent complete subtrees. */
     private OutlineTree swap(int a, int b, int c) {
         ArrayList<Entry> next = copy();

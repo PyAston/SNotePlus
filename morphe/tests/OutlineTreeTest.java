@@ -66,6 +66,16 @@ public class OutlineTreeTest {
         for (int i = 0; i < OutlineTree.MAX_ENTRIES; i++) full.add(e("N"+i,0));
         try { new OutlineTree(full).add(-1,"Extra","page-X"); throw new AssertionError("size limit"); }
         catch (IllegalArgumentException expected) { checks++; }
+        OutlineTree drag = t(e("A",0),e("a",1),e("B",0),e("b",1),e("C",0),e("D",0),e("d",1));
+        shape(drag.moveSiblingTo(0, 5), "B:0 b:1 C:0 D:0 d:1 A:0 a:1");
+        shape(drag.moveSiblingTo(5, 0), "D:0 d:1 A:0 a:1 B:0 b:1 C:0");
+        shape(drag.moveSiblingTo(2, 4), "A:0 a:1 C:0 B:0 b:1 D:0 d:1");
+        check(drag.moveSiblingTo(2,2) == drag, "same node leaves tree unchanged");
+        try { drag.moveSiblingTo(1,3); throw new AssertionError("different parent accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        shape(complex.moveSiblingTo(1,3), "A:0 D:1 B:1 C:2 E:0");
+        check(drag.toggle(0).moveSiblingTo(0,5).get(5).collapsed, "drag retains collapse state");
+        check(drag.moveSiblingTo(0,5).get(6).pageId.equals("page-a"), "drag retains page anchor");
         System.out.println("OutlineTree: " + checks + " checks passed");
     }
 }
