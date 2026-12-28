@@ -20,6 +20,30 @@ public final class HandwritingLinkProbe {
 
     private HandwritingLinkProbe() {}
 
+    /**
+     * Fallback dispatch hook: Samsung Notes routes toolbar actions through the
+     * fragment's native options-item callback, bypassing MenuItem listeners.
+     */
+    public static boolean onNativeMenuItem(Object fragment, MenuItem item) {
+        if (item == null || item.getItemId() != MENU_ID) return false;
+        Log.i(TAG, "native onOptionsItemSelected received O18 item");
+        try {
+            Activity activity = (Activity) call(fragment, "getActivity");
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return true;
+            Toast.makeText(activity, "O18 原生点击回调已触发", Toast.LENGTH_SHORT).show();
+            Object view = field(fragment, "mComposerView");
+            Object composer = call(view, "getPresenter");
+            dumpSelection(activity, composer);
+        } catch (Throwable e) {
+            Log.e(TAG, "Native options-item dispatch failed", e);
+            try {
+                Activity activity = (Activity) call(fragment, "getActivity");
+                if (activity != null) Toast.makeText(activity, "选区读取失败，查看 O18 日志", Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) { }
+        }
+        return true;
+    }
+
     public static void onNativeMenu(Object fragment, Menu menu) {
         try {
             if (menu == null) {
