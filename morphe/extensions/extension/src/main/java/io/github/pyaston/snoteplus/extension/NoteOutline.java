@@ -7,6 +7,9 @@ import android.util.Log;
 import android.view.View;
 import android.view.MenuItem;
 import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
+import java.util.List;
+import java.util.Map;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.PopupMenu;
@@ -19,7 +22,48 @@ import java.util.ArrayList;
 public final class NoteOutline {
     private static final String TAG = "SNotePlus-O01";
     private static final String PREFS = "snoteplus_outline_v1";
+    private static final int THUMBNAIL_MENU_ID = -19001;
+    private static final String THUMBNAIL_LABEL = "SNotePlus · 笔记大纲";
     private NoteOutline() {}
+
+    @SuppressWarnings("unchecked")
+    public static List<?> appendThumbnailMenu(Object popup, List<?> original) {
+        try {
+            if (original == null || original.isEmpty()) return original;
+            Map<Integer, String> map = (Map<Integer, String>) field(popup, "mMenuMap");
+            if (map == null) return original;
+            ArrayList<Object> result = new ArrayList<>(original);
+            if (!result.contains(THUMBNAIL_MENU_ID)) result.add(THUMBNAIL_MENU_ID);
+            map.put(THUMBNAIL_MENU_ID, THUMBNAIL_LABEL);
+            Log.i(TAG, "Thumbnail outline menu added");
+            return result;
+        } catch (Exception e) {
+            Log.w(TAG, "Thumbnail menu unavailable", e);
+            return original;
+        }
+    }
+
+    public static boolean onThumbnailMenuClick(Object listener, AdapterView<?> parent, View view, int position) {
+        if (parent == null || position < 0 || !THUMBNAIL_LABEL.equals(parent.getItemAtPosition(position))) return false;
+        try {
+            Object popup = field(listener, "this$0");
+            Object pageList = field(popup, "mLastPageListView");
+            String selected = (String) field(listener, "val$pageId");
+            Object presenter = field(pageList, "mPresenter");
+            View source = (View) call(pageList, "getView");
+            Session session = new Session(presenter, source, selected);
+            call(popup, "dismiss");
+            if (source != null) source.post(() -> {
+                try { session.show(); } catch (Exception e) { session.error(e); }
+            });
+            else session.show();
+        } catch (Exception e) {
+            Log.w(TAG, "Thumbnail outline click failed", e);
+            Toast.makeText(parent.getContext(), "无法打开大纲，请先保存笔记", Toast.LENGTH_SHORT).show();
+        }
+        return true;
+    }
+
 
     public static void addMenuItem(Object layout) {
         try {
@@ -64,12 +108,18 @@ public final class NoteOutline {
         final View sourceView;
         final SharedPreferences prefs;
         final String key;
+        final String selectedPageId;
         JSONArray entries;
 
         Session(Object layout) throws Exception {
-            presenter = field(layout, "mPresenter");
+            this(field(layout, "mPresenter"), (View) call(layout, "getView"), null);
+        }
+
+        Session(Object presenter, View sourceView, String selectedPageId) throws Exception {
+            this.presenter = presenter;
+            this.sourceView = sourceView;
+            this.selectedPageId = selectedPageId;
             composer = field(presenter, "mCompViewPresenter");
-            sourceView = (View) call(layout, "getView");
             activity = (Activity) call(composer, "getActivity");
             key = noteId();
             if (activity == null || activity.isFinishing() || key == null || key.trim().isEmpty())
@@ -134,9 +184,9 @@ public final class NoteOutline {
             list.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, labels));
             AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("笔记大纲")
-                .setMessage(entries.length() == 0 ? "尚无条目，添加当前页作为大纲。" : "点击跳转，长按重命名或删除。")
+                .setMessage(entries.length() == 0 ? "尚无条目，添加页面作为大纲。" : "点击跳转，长按重命名或删除。")
                 .setView(list)
-                .setPositiveButton("添加当前页", (d, w) -> edit(-1))
+                .setPositiveButton(selectedPageId == null ? "添加当前页" : "添加此页", (d, w) -> edit(-1))
                 .setNegativeButton("关闭", null)
                 .create();
             list.setOnItemClickListener((parent, view, pos, id) -> {
@@ -183,7 +233,7 @@ public final class NoteOutline {
                     input.setText(old.getString("title"));
                 } else {
                     if (entries.length() >= 500) { toast("已达到 500 条上限"); return; }
-                    int page = (Integer) call(composer, "getCurrentPageIndex");
+                    int page = selectedPageId == null ? (Integer) call(composer, "getCurrentPageIndex") : index(selectedPageId);
                     pageId = pageId(manager(), page);
                     if (pageId == null || pageId.isEmpty()) throw new IllegalStateException("No page ID");
                     input.setText("第 " + (page + 1) + " 页");

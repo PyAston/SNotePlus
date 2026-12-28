@@ -14,10 +14,24 @@ private object OutlinePageMenu : Fingerprint(
     parameters = listOf("Landroid/view/View;"),
 )
 
+private object OutlineThumbnailMenu : Fingerprint(
+    definingClass = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/menu/list/pages/MoreMenuListPopup;",
+    name = "show",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;", "Ljava/lang/String;", "I", "Ljava/util/List;", "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/menu/list/pages/PageListContract\$IView;"),
+)
+
+private object OutlineThumbnailClick : Fingerprint(
+    definingClass = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/menu/list/pages/MoreMenuListPopup\$4;",
+    name = "onItemClick",
+    returnType = "V",
+    parameters = listOf("Landroid/widget/AdapterView;", "Landroid/view/View;", "I", "J"),
+)
+
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
     name = "O01 - Custom note outline (experimental)",
-    description = "Add local named page anchors to the page list More menu. Does not modify note contents.",
+    description = "Add local named page anchors to the page thumbnail and page list More menus. Does not modify note contents.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -29,6 +43,27 @@ val outlinePatch = bytecodePatch(
     ))
     extendWith("extensions/snoteplus.mpe")
     execute {
+        // MoreMenuListPopup.show: map initialized, before allocating the labels array.
+        OutlineThumbnailMenu.method.addInstructions(
+            13,
+            """
+            invoke-static {p0, p4}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->appendThumbnailMenu(Ljava/lang/Object;Ljava/util/List;)Ljava/util/List;
+            move-result-object p4
+            """,
+        )
+        // The original listener uses p4 as a scratch register from its first instruction;
+        // its incoming long ID is unused. Preserve p0-p3 for normal menu dispatch.
+        OutlineThumbnailClick.method.addInstructions(
+            0,
+            """
+            invoke-static/range {p0 .. p3}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onThumbnailMenuClick(Ljava/lang/Object;Landroid/widget/AdapterView;Landroid/view/View;I)Z
+            move-result p4
+            if-eqz p4, :original
+            return-void
+            :original
+            nop
+            """,
+        )
         // Exact 4.4.46.22 method: after popup listeners are installed, before p0 is reused.
         OutlinePageMenu.method.addInstructions(
             83,
