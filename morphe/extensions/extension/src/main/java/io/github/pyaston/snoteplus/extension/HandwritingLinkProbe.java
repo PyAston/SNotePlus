@@ -201,7 +201,8 @@ public final class HandwritingLinkProbe {
         if (union.right > width + 1f || union.bottom > height + 1f) {
             union.offset(-ox, -oy);
         }
-        union.intersect(0f, 0f, width, height);
+        if (!union.intersect(0f, 0f, width, height))
+            throw new IllegalArgumentException("手写选区不在当前页面范围内");
         if (union.width() <= 0.5f || union.height() <= 0.5f)
             throw new IllegalArgumentException("没有可用的手写选区边界");
         float left = clamp(union.left / width), top = clamp(union.top / height);

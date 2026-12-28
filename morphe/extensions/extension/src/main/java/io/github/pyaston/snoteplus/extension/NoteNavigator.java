@@ -215,8 +215,13 @@ final class NoteNavigator {
                         next = tree.collapseAll();
                         message = "已折叠全部有子项的标题";
                     } else {
+                        int count = host.pageCount();
+                        if (count < 0) {
+                            toast(host, "页面列表暂不可用，请稍后重试");
+                            return;
+                        }
                         java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
-                        for (int i = 0; i < host.pageCount(); i++) ids.add(host.pageId(i));
+                        for (int i = 0; i < count; i++) ids.add(host.pageId(i));
                         next = tree.retainPages(ids);
                         int removed = tree.size() - next.size();
                         if (removed == 0) {
