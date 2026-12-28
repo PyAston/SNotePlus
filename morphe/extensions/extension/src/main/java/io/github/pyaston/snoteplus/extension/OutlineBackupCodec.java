@@ -12,8 +12,11 @@ final class OutlineBackupCodec {
         JSONArray entries = new JSONArray();
         for (int i = 0; i < data.tree.size(); i++) {
             OutlineTree.Entry e = data.tree.get(i);
-            entries.put(new JSONObject().put("title", e.title).put("pageId", e.pageId)
-                .put("pageNumber", data.pageNumbers.get(i)).put("level", e.level).put("collapsed", e.collapsed));
+            JSONObject item = new JSONObject().put("title", e.title).put("pageId", e.pageId)
+                .put("pageNumber", data.pageNumbers.get(i)).put("level", e.level).put("collapsed", e.collapsed);
+            if (e.region != null) item.put("anchor", new JSONObject().put("left", e.region.left)
+                .put("top", e.region.top).put("right", e.region.right).put("bottom", e.region.bottom));
+            entries.put(item);
         }
         return new JSONObject().put("format", OutlineTransfer.FORMAT).put("version", OutlineTransfer.VERSION)
             .put("noteId", data.noteId).put("pageCount", data.pageCount).put("entries", entries).toString(2);
@@ -50,7 +53,14 @@ final class OutlineBackupCodec {
             JSONObject e = array.getJSONObject(i);
             Object collapsed = e.get("collapsed");
             if (!(collapsed instanceof Boolean)) throw new IllegalArgumentException("Invalid collapsed flag");
-            entries.add(new OutlineTree.Entry(string(e, "title"), string(e, "pageId"), integer(e, "level"), (Boolean) collapsed));
+            OutlineTree.Region region = null;
+            if (e.has("anchor")) {
+                JSONObject anchor = e.getJSONObject("anchor");
+                region = new OutlineTree.Region((float) anchor.getDouble("left"), (float) anchor.getDouble("top"),
+                    (float) anchor.getDouble("right"), (float) anchor.getDouble("bottom"));
+            }
+            entries.add(new OutlineTree.Entry(string(e, "title"), string(e, "pageId"), integer(e, "level"),
+                (Boolean) collapsed, region));
             pages.add(integer(e, "pageNumber"));
         }
         return new OutlineTransfer.Snapshot(string(root, "noteId"), integer(root, "pageCount"), new OutlineTree(entries), pages);

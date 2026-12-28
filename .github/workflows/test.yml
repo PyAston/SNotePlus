@@ -21,8 +21,23 @@ jobs:
           gradle-version: '8.10.2'
       - name: Run unit tests
         run: gradle --no-daemon test
-      - name: Test O18 handwriting-link model
+      - name: Test navigation and handwriting models
         run: |
-          mkdir -p build/o18-test
-          javac -d build/o18-test morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/HandwritingLink.java morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/HandwritingLinkIndex.java morphe/tests/HandwritingLinkTest.java
-          java -cp build/o18-test io.github.pyaston.snoteplus.extension.HandwritingLinkTest
+          mkdir -p build/model-test
+          javac -encoding UTF-8 -d build/model-test \
+            morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/{JsonLite,NavigationLink,NavigationLinkIndex,LinkDirectory,NavigationHistory,KnowledgeGraph,NavigationCodec,PdfToc,OutlineTree,OutlineTransfer,HandwritingLink,HandwritingLinkIndex}.java \
+            morphe/tests/{JsonLiteTest,NavigationModelTest,PdfTocTest,OutlineTreeTest,OutlineTransferTest,HandwritingLinkTest}.java
+          for test in JsonLiteTest NavigationModelTest PdfTocTest OutlineTreeTest OutlineTransferTest HandwritingLinkTest; do
+            java -cp build/model-test io.github.pyaston.snoteplus.extension."$test"
+          done
+      - name: Compile extension against Android SDK
+        run: |
+          ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -n 1)
+          test -n "$ANDROID_JAR"
+          mkdir -p build/android-compile
+          javac -encoding UTF-8 -cp "$ANDROID_JAR" -d build/android-compile \
+            morphe/extensions/extension/src/main/java/io/github/pyaston/snoteplus/extension/*.java
+      - name: Test PDF outline bridge
+        run: |
+          python -m pip install --disable-pip-version-check 'pypdf==6.21.4'
+          python tools/test_pdf_outline.py -v

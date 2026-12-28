@@ -1,57 +1,64 @@
-# O18 — Handwriting-area hyperlinks
+# O18 — 手写大纲与手写超链接
 
-Target: Samsung Notes 4.4.46.22 (444622000), Galaxy Tab S11 Ultra. O18 is a separate, opt-in extension of the existing O01 outline patch.
+目标：Samsung Notes 4.4.46.22（444622000），Galaxy Tab S11 Ultra。O18 是可选 `O01` 大纲补丁的一部分，不是独立 APK。
 
-## User-facing goal
+## 用户目标
 
-A user can select a handwritten label such as “C语言” on page 1, choose “Create link”, navigate to the explanation on page 3, and set that as the destination. In navigation mode, tapping the source handwriting region jumps to the destination page and position. The handwriting itself is never converted to text or modified.
+用户用原生套索选中一页上的手写标题（例如“C语言”），通过 `SNotePlus · 套索工具`：
+- 将其保存为**手写区大纲标题**，或
+- 以手写区作为可点击来源创建**手写超链接**。
 
-## Interaction contract
+手写笔迹本身不会被转为文字、重写或删除。标题由用户填写，扩展不执行 OCR。
 
-1. Enter a dedicated link-edit mode from the existing editor toolbar.
-2. Use the native lasso selection to select the source handwriting strokes. Do not infer text with OCR.
-3. Choose “Create link” from a contextual action. The source anchor is derived from the selected strokes' page-space bounds.
-4. Navigate to the destination page and tap/confirm the destination point.
-5. Save the link in per-note extension metadata.
-6. In normal writing mode, never intercept pen input. Link activation must be explicit and must not conflict with handwriting, eraser, lasso, zoom, or page navigation. A dedicated link-navigation mode or a deliberate tap gesture is required.
-7. Offer edit and delete actions for existing links. Broken destination page IDs must be reported and must never silently fall back to a page number.
+## 当前交互
 
-## Data model
+1. 在可编辑笔记中用 Samsung 原生套索选择**同一页的纯手写笔迹**。
+2. 打开原生溢出菜单，选择 `SNotePlus · 套索工具`。
+3. 扩展读取选区并给出“设为大纲标题（手写区）”“从选区创建链接”“仅查看选区诊断”三项。
+4. 设为大纲标题：弹出标题输入框（默认“手写区 · 第 N 页”），保存归一化手写区矩形；大纲条目会带“手写”标记，点击后跳到该页并滚动到选区。
+5. 创建链接：输入链接名称并选择目标（当前笔记或其他已有 SNotePlus 大纲的笔记/标题/页面）。目标点取目标手写区中心，或目标页中心。
+6. 在浮动大纲面板的 `⋮` 菜单开启“链接点击模式”。此时编辑器上出现半透明覆盖层；点击源手写区命中链接并跳转，点击后自动退出该模式；从 `⋮` 菜单或关闭面板可随时退出。
+7. 链接列表（`⋮` →“链接与反向链接”）可查看出站/反向链接、跳转、删除。
+8. 普通书写模式不接管任何触摸；只有显式开启链接点击模式时才使用覆盖层。
 
-- note UUID scopes all links to one note.
-- Source anchor: stable source page ID plus a normalized page-content rectangle (left, top, right, bottom).
-- Destination anchor: stable target page ID plus normalized page-content point (x, y).
-- Stable link UUID and optional display label.
-- Coordinates are normalized to the page content bounds, not view pixels, so zoom, density and panel geometry do not change anchors.
-- On page deletion, links whose source is deleted can be removed; links targeting the deleted page remain identifiable as broken.
-- The first release is same-note only. Cross-note links are deferred until note identity and lifecycle behavior are verified.
+## 数据模型
 
-## Implementation status
+- 通用链接由 `NavigationLink` 表示：源笔记、源页面、源归一化矩形；目标笔记、目标页面、目标归一化点；UUID 标签、创建时间。
+- 旧版 `HandwritingLink`/`HandwritingLinkIndex` 仍保留并通过原模型测试；新的 UI 与跨笔记能力使用 `NavigationLink`。
+- 大纲条目的手写区保存在 `OutlineTree.Region`，随 JSON 备份恢复，并在重命名、移动、拖动、导入时保留。
+- 同一页重叠的链接由 `NavigationLinkIndex.findAt` 选择面积最小者；面积相同取更早创建者。
+- 不修改 Samsung 的手写对象、页面、笔记数据库或 Samsung Cloud 记录。
 
-- [x] Immutable link anchor model with coordinate validation.
-- [x] Immutable per-note link index, hit testing and overlap resolution.
-- [x] JVM tests for page isolation, coordinate bounds, overlapping regions, CRUD and limits.
-- [ ] Confirm native lasso selection model and obtain selected stroke IDs / page-space bounds.
-- [ ] Confirm page-content coordinate transform and destination viewport positioning API.
-- [ ] Add persistent metadata codec/store under a separate SharedPreferences namespace.
-- [ ] Add link-edit and link-navigation UI without changing native writing gesture dispatch.
-- [ ] Build MPP and run on-device regression checks.
+## 实现状态
 
-## Safety / compatibility constraints
+- [x] 归一化手写区模型、链接索引、历史、反向链接、知识图谱模型与单测
+- [x] 套索溢出菜单入口，读取 `ObjectManager` / `SelectedObjectManager` 纯笔迹选区
+- [x] 套索区归一化与跨页校验；单页限制
+- [x] 手写区大纲条目保存、显示、点击滚动、备份恢复
+- [x] 手写区链接来源、目标选择器、持久化、删除
+- [x] 显式链接点击模式与 `convertViewPointIntoContentPoint` + `getPageIndexByXY` 命中
+- [x] 同笔记精确滚动与跨笔记 applink 待处理跳转
+- [ ] 平板实测：套索读取 API、`getRect()` 坐标语义、链接覆盖层坐标、滚动时序、deeplink
+- [ ] 页面单页删除时自动清理源链接（当前仍保留，列表会显示但源页面失效）
+- [ ] OCR 识别手写文字（不在范围内；由用户输入标题）
 
-Do not modify native stroke data, page objects, note database or Samsung Cloud records. Do not globally replace dispatchTouchEvent or consume stylus events. Hook only verified 4.4.46.22 methods and fail closed if internal APIs are absent. The original Samsung Notes installation and its data must remain untouched.
+## 安全与兼容性
 
-## Device acceptance
+- 仅 hook 4.4.46.22 中确认存在的类/方法；运行期缺少 API 时捕获并提示。
+- 不替换全局触摸分发；链接点击模式是可关闭的显式覆盖层。
+- 不写入 Samsung 原笔记；扩展数据为本地明文 SharedPreferences。
+- 目标版本之外不承诺 ABI 兼容；指纹不匹配时 Morphe 应拒绝。
+- 跨笔记打开尝试 `applink://com.samsung.android.app.notes/SelectNote?noteId=<uuid>`；该路由尚未在平板上验证。
 
-1. Create a disposable multi-page note with handwritten “C语言” on page 1 and a heading/body on page 3.
-2. Create the link by lasso-selecting the handwritten label and selecting the target point on page 3.
-3. Return to page 1 and activate link navigation mode. Tap the label; verify page 3 opens and scrolls to the target point.
-4. Tap outside the source rectangle; verify no navigation.
-5. Test overlapping links; the most specific (smallest) source region should win.
-6. Test source and target page reordering; stable page IDs must preserve destinations.
-7. Delete the target page; activation must report a broken link and must not jump to an unrelated page.
-8. Test S Pen writing, finger scrolling, eraser, lasso, zoom, outline panel, O07 import/export, C01 cover export and official Notes regression.
-9. Force-stop and reopen the clone; verify links persist and remain isolated per note.
-10. Verify the original Samsung Notes app and its notes are unaffected.
+## 设备验收
 
-A passing JVM model test is not proof that the Samsung Notes lasso, canvas-coordinate transform, gesture dispatch or navigation integration works. Those require exact APK static inspection and physical-device testing.
+1. 建立未保存/已保存笔记分别检查：未保存时应提示先保存。
+2. 选择单页纯手写文字，验证生成手写大纲标题；多页选区/非纯笔迹应被拒绝。
+3. 点击手写大纲条目标题，确认跳到正确页面并滚动到选区附近。
+4. 从套索创建同页、跨页、跨笔记链接，重开编辑器/强制停止后验证持久化。
+5. 开启链接点击模式，确认点击源区跳转、点击空白无动作；关闭后确认 S Pen 书写、套索、橡皮擦、双指缩放、滚动与原生菜单回归正常。
+6. 页面重排/插入后验证稳定 pageId；删除源页/目标页后验证提示而不是误跳。
+7. 测试手写大纲可被导出/导入、Markdown 标记“手写区”、撤销导入和 C01 封面导出。
+8. 确认官方 Samsung Notes 仍然安装且数据和云端功能未受影响。
+
+模型测试通过或 APK 能构建，不等于上述运行期行为已验证。

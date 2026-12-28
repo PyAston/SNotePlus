@@ -18,6 +18,8 @@ import java.util.Locale;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PointF;
+import android.graphics.RectF;
 import android.graphics.ColorFilter;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -28,6 +30,7 @@ import android.view.DragEvent;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.ViewConfiguration;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.text.TextWatcher;
@@ -62,10 +65,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 
 public final class NoteOutline {
     private static final String TAG = "SNotePlus-O01"; // Stable tag for old and new diagnostics.
     private static final String PREFS = "snoteplus_outline_v1";
+    private static final String NAV_PREFS = "snoteplus_nav_v1";
+    private static final String HISTORY_KEY = "history";
+    private static final String PENDING_KEY = "pending_target";
+    private static final long PENDING_TTL_MS = 5 * 60 * 1000L;
     private static final int THUMBNAIL_MENU_ID = -19001;
     private static final int REQUEST_EXPORT = 0x6e73;
     private static final int REQUEST_IMPORT = 0x6e74;
@@ -90,6 +98,9 @@ public final class NoteOutline {
                     if (READY.get(composer) != token) return;
                     try {
                         floating(composer);
+                        Session session = new Session(composer, null);
+                        session.read();
+                        session.consumePendingTargetIfAny();
                         READY.remove(composer);
                     } catch (Exception e) {
                         if (delay == 1200) {
@@ -110,6 +121,60 @@ public final class NoteOutline {
                 if (f != null && f.composer == composer) f.dispose();
             }
         } catch (Exception e) { Log.w(TAG, "Outline cleanup failed", e); }
+    }
+
+    /** Called by the lasso menu after it has verified a pure-stroke selection on one page. */
+    public static void addHandwritingEntry(Object composer, String title, String pageId,
+            float left, float top, float right, float bottom) {
+        try {
+            Activity a = (Activity) call(composer, "getActivity");
+            if (a == null || a.isFinishing() || a.isDestroyed()) return;
+            String name = title == null ? "" : title.trim();
+            if (name.isEmpty() || name.length() > 120) throw new IllegalArgumentException("Invalid handwriting title");
+            OutlineTree.Region region = new OutlineTree.Region(left, top, right, bottom);
+            WeakReference<Floating> ref = FLOATING.get(a);
+            Floating f = ref == null ? null : ref.get();
+            if (f != null && f.session != null && f.composer == composer) {
+                f.session.appendHandwriting(name, pageId, region);
+            } else {
+                Session session = new Session(composer, null);
+                session.read();
+                session.appendHandwriting(name, pageId, region);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Handwriting outline unavailable", e);
+            try {
+                Activity a = (Activity) call(composer, "getActivity");
+                if (a != null) Toast.makeText(a, "无法将手写区加入大纲", Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    /** Called by the lasso menu; target selection stays inside the extension UI. */
+    public static void createLinkFromLasso(Object composer, String pageId,
+            float left, float top, float right, float bottom, String label) {
+        try {
+            Activity a = (Activity) call(composer, "getActivity");
+            if (a == null || a.isFinishing() || a.isDestroyed()) return;
+            WeakReference<Floating> ref = FLOATING.get(a);
+            Floating f = ref == null ? null : ref.get();
+            Session session;
+            if (f != null && f.session != null && f.composer == composer) {
+                session = f.session;
+                if (!session.finishEdit()) return;
+                session.checkNote();
+            } else {
+                session = new Session(composer, null);
+                session.read();
+            }
+            NoteNavigator.createLinkFromRegion(session, pageId, left, top, right, bottom, label);
+        } catch (Exception e) {
+            Log.w(TAG, "Lasso link unavailable", e);
+            try {
+                Activity a = (Activity) call(composer, "getActivity");
+                if (a != null) Toast.makeText(a, "无法从手写选区创建链接", Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) { }
+        }
     }
 
     public static void onNativeMenu(Object fragment, Menu menu) {
@@ -297,7 +362,8 @@ public final class NoteOutline {
                                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                                 .decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
                             if (json.startsWith("\uFEFF")) json = json.substring(1);
-                            source = OutlineBackupCodec.decode(json);
+                            source = PdfToc.looksLikeToc(json) ? PdfToc.decodeSnapshot(json)
+                                : OutlineBackupCodec.decode(json);
                         }
                         final OutlineTransfer.Snapshot snapshot = source;
                         activity.runOnUiThread(() -> {
@@ -538,6 +604,7 @@ public final class NoteOutline {
         }
         void close() {
             Session old = session;
+            if (old != null) old.disableLinkTap();
             if (old != null) old.cancelEdit(false);
             session = null;
             if (old != null && old.panel != null) root.removeView(old.panel);
@@ -638,7 +705,11 @@ public final class NoteOutline {
         return object.getClass().getMethod(method, int.class).invoke(object, arg);
     }
 
-    private static final class Session {
+    private static Object callWithRect(Object object, String method, RectF arg) throws Exception {
+        return object.getClass().getMethod(method, RectF.class).invoke(object, arg);
+    }
+
+    private static final class Session implements NoteNavigator.Host {
         final Object composer;
         final Activity activity;
         final SharedPreferences prefs;
@@ -663,6 +734,8 @@ public final class NoteOutline {
         long lastScroll;
         PopupMenu activePopup;
         AlertDialog confirmation;
+        View linkTapOverlay;
+        boolean linkTapActive;
 
         Session(Object layout) throws Exception {
             this(field(layout, "mPresenter"), (View) call(layout, "getView"), null);
@@ -676,13 +749,13 @@ public final class NoteOutline {
             this.composer = composer;
             this.selectedPageId = selectedPageId;
             activity = (Activity) call(composer, "getActivity");
-            key = noteId();
+            key = resolveNoteId();
             if (activity == null || activity.isFinishing() || key == null || key.trim().isEmpty())
                 throw new IllegalStateException("No saved note UUID");
             prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
         }
 
-        String noteId() throws Exception {
+        String resolveNoteId() throws Exception {
             return (String) call(call(call(composer, "getComposerModel"), "getDocState"), "getUuid");
         }
 
@@ -703,8 +776,413 @@ public final class NoteOutline {
             return i >= 0 && i < pageCount(m) && id.equals(pageId(m, i)) ? i : -1;
         }
 
+        @Override public Activity activity() { return activity; }
+
+        @Override public View anchorView() {
+            try { return owner != null ? owner.anchor : (View) call(composer, "getView"); }
+            catch (Exception e) { return null; }
+        }
+
+        @Override public String noteId() { return key; }
+        @Override public OutlineTree outlineTree() { return tree; }
+
+        @Override public int pageNumber(String id) {
+            try {
+                int page = index(id);
+                return page < 0 ? -1 : page + 1;
+            } catch (Exception e) { return -1; }
+        }
+
+        @Override public int pageCount() {
+            try { return pageCount(manager()); } catch (Exception e) { return -1; }
+        }
+
+        @Override public String pageId(int i) {
+            try { return pageId(manager(), i); } catch (Exception e) { return null; }
+        }
+
+        @Override public String currentPageId() {
+            try {
+                int page = (Integer) call(composer, "getCurrentPageIndex");
+                return pageId(manager(), page);
+            } catch (Exception e) { return null; }
+        }
+
+        @Override public List<NoteNavigator.KnownNote> knownNotes() {
+            LinkedHashMap<String, OutlineTree> trees = new LinkedHashMap<>();
+            for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                String id = entry.getKey();
+                if (id == null || id.startsWith("links:") || id.startsWith("transfer.")) continue;
+                Object value = entry.getValue();
+                if (!(value instanceof String)) continue;
+                try { trees.put(id, decodeStored((String) value)); }
+                catch (Exception ignored) { Log.d(TAG, "Skip malformed outline store"); }
+            }
+            if (tree != null) trees.put(key, tree);
+            ArrayList<NoteNavigator.KnownNote> result = new ArrayList<>();
+            NoteNavigator.KnownNote current = null;
+            for (Map.Entry<String, OutlineTree> entry : trees.entrySet()) {
+                NoteNavigator.KnownNote note = new NoteNavigator.KnownNote(entry.getKey(),
+                    NoteNavigator.labelForNote(entry.getValue(), entry.getKey()), entry.getValue());
+                if (entry.getKey().equals(key)) current = note;
+                else result.add(note);
+            }
+            if (current != null) result.add(0, current);
+            return result;
+        }
+
+        SharedPreferences navigationPrefs() {
+            return activity.getSharedPreferences(NAV_PREFS, Activity.MODE_PRIVATE);
+        }
+
+        @Override public NavigationLinkIndex links() {
+            String raw = prefs.getString("links:" + key, null);
+            if (raw == null) return NavigationLinkIndex.empty();
+            try { return NavigationCodec.decodeLinks(raw); }
+            catch (Exception e) {
+                Log.w(TAG, "Ignoring malformed link store");
+                return NavigationLinkIndex.empty();
+            }
+        }
+
+        @Override public void saveLinks(NavigationLinkIndex index) throws Exception {
+            checkNote();
+            if (!prefs.edit().putString("links:" + key, NavigationCodec.encodeLinks(index.all())).commit())
+                throw new IllegalStateException("Saving links failed");
+        }
+
+        @Override public LinkDirectory allLinks() {
+            LinkedHashMap<String, NavigationLink> all = new LinkedHashMap<>();
+            for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                if (!entry.getKey().startsWith("links:") || !(entry.getValue() instanceof String)) continue;
+                try {
+                    for (NavigationLink link : NavigationCodec.decodeLinks((String) entry.getValue()).all())
+                        all.put(link.id, link);
+                } catch (Exception e) { Log.w(TAG, "Ignoring malformed link store"); }
+            }
+            return new LinkDirectory(all.values());
+        }
+
+        @Override public NavigationHistory history() {
+            String raw = navigationPrefs().getString(HISTORY_KEY, null);
+            if (raw == null) return NavigationHistory.empty();
+            try { return NavigationCodec.decodeHistory(raw); }
+            catch (Exception e) {
+                Log.w(TAG, "Ignoring malformed jump history");
+                return NavigationHistory.empty();
+            }
+        }
+
+        @Override public void saveHistory(NavigationHistory history) throws Exception {
+            if (!navigationPrefs().edit().putString(HISTORY_KEY, NavigationCodec.encodeHistory(history)).commit())
+                throw new IllegalStateException("Saving history failed");
+        }
+
+        void saveHistoryQuietly(NavigationHistory history) {
+            try { saveHistory(history); }
+            catch (Exception e) { Log.w(TAG, "History save failed", e); }
+        }
+
+        String historyLabel(String label) {
+            if (label == null) return "";
+            String value = label.trim();
+            return value.length() > NavigationHistory.MAX_LABEL_LENGTH
+                ? value.substring(0, NavigationHistory.MAX_LABEL_LENGTH) : value;
+        }
+
+        NavigationHistory withHistoryTarget(String targetNote, String targetPage, boolean hasPoint,
+                float x, float y, String label) {
+            NavigationHistory next = history();
+            try {
+                int page = (Integer) call(composer, "getCurrentPageIndex");
+                String current = pageId(manager(), page);
+                next = next.visit(new NavigationHistory.Entry(key, current, "跳转前", 0f, 0f, false));
+            } catch (Exception e) { Log.d(TAG, "Current page unavailable for history"); }
+            boolean point = hasPoint && !Float.isNaN(x) && !Float.isNaN(y)
+                && x >= 0f && x <= 1f && y >= 0f && y <= 1f;
+            if (targetPage != null && !targetPage.isEmpty()) {
+                next = next.visit(new NavigationHistory.Entry(targetNote, targetPage, historyLabel(label),
+                    point ? x : 0f, point ? y : 0f, point));
+            }
+            return next;
+        }
+
+        @Override public boolean navigate(String targetNote, String targetPage, boolean hasPoint,
+                float x, float y, String label, boolean recordHistory) {
+            try {
+                if (targetNote == null || targetNote.trim().isEmpty()) {
+                    toast("无效的笔记目标");
+                    return false;
+                }
+                checkNote();
+                NavigationHistory nextHistory = recordHistory
+                    ? withHistoryTarget(targetNote, targetPage, hasPoint, x, y, label) : null;
+                if (targetNote.equals(key)) {
+                    if (targetPage == null || targetPage.isEmpty()) {
+                        toast("目标页面已经删除");
+                        return false;
+                    }
+                    int page = index(targetPage);
+                    if (page < 0) {
+                        toast("目标页面已经删除");
+                        return false;
+                    }
+                    if (!jumpToPage(page, hasPoint, x, y)) return false;
+                    if (nextHistory != null) saveHistoryQuietly(nextHistory);
+                    return true;
+                }
+                if (!openOtherNote(targetNote, targetPage, hasPoint, x, y, label)) return false;
+                if (nextHistory != null) saveHistoryQuietly(nextHistory);
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "Navigation failed", e);
+                toast("跳转失败，请重试");
+                return false;
+            }
+        }
+
+        boolean jumpToPage(int page, boolean hasPoint, float x, float y) throws Exception {
+            // Same page navigation path as the native thumbnail click, without hiding the list.
+            call(call(composer, "getObjectManager"), "clearSelectObject");
+            Object scroll = call(call(composer, "getComposerControllerManager"), "getScrollController");
+            callInt(scroll, "goToPage", page);
+            selectedPageId = null;
+            currentPage = page;
+            updateAddLabel();
+            refresh();
+            if (hasPoint && !Float.isNaN(x) && !Float.isNaN(y) && x >= 0f && x <= 1f && y >= 0f && y <= 1f)
+                postScroll(page, x, y);
+            return true;
+        }
+
+        void postScroll(final int page, final float x, final float y) {
+            final View anchorView = anchorView();
+            if (anchorView == null) return;
+            anchorView.postDelayed(() -> {
+                try {
+                    Object doc = call(composer, "getDoc");
+                    Object spenPage = callInt(doc, "getPage", page);
+                    Object offset = call(spenPage, "getOffset");
+                    int ox = ((Number) field(offset, "x")).intValue();
+                    int oy = ((Number) field(offset, "y")).intValue();
+                    int width = ((Number) call(spenPage, "getWidth")).intValue();
+                    int height = ((Number) call(spenPage, "getHeight")).intValue();
+                    if (width <= 0 || height <= 0) throw new IllegalStateException("Invalid page size");
+                    float cx = ox + x * width;
+                    float cy = oy + y * height;
+                    float radius = dp(28);
+                    RectF target = new RectF(cx - radius, cy - radius, cx + radius, cy + radius);
+                    Object objectManager = call(composer, "getObjectManager");
+                    Object zoom = call(objectManager, "getNoteZoomScroller");
+                    callWithRect(zoom, "scrollToContentRect", target);
+                } catch (Exception e) {
+                    Log.w(TAG, "Precise scroll unavailable", e);
+                    if (!activity.isFinishing() && !activity.isDestroyed())
+                        toast("已跳转到目标页，但精确位置不可用");
+                }
+            }, 450);
+        }
+
+        boolean openOtherNote(String targetNote, String targetPage, boolean hasPoint,
+                float x, float y, String label) {
+            SharedPreferences nav = navigationPrefs();
+            try {
+                if (targetPage != null && !targetPage.isEmpty()) {
+                    LinkedHashMap<String, Object> pending = new LinkedHashMap<>();
+                    pending.put("noteId", targetNote);
+                    pending.put("pageId", targetPage);
+                    pending.put("hasPoint", hasPoint);
+                    pending.put("x", x);
+                    pending.put("y", y);
+                    pending.put("label", historyLabel(label));
+                    pending.put("expiresAt", System.currentTimeMillis() + PENDING_TTL_MS);
+                    nav.edit().putString(PENDING_KEY, JsonLite.stringify(pending)).commit();
+                } else {
+                    nav.edit().remove(PENDING_KEY).commit();
+                }
+                Uri uri = Uri.parse("applink://com.samsung.android.app.notes/SelectNote?noteId="
+                    + Uri.encode(targetNote));
+                Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                intent.setPackage(activity.getPackageName());
+                activity.startActivity(intent);
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "Cross-note launch failed", e);
+                if (targetPage != null && !targetPage.isEmpty()) nav.edit().remove(PENDING_KEY).commit();
+                toast("无法打开目标笔记");
+                return false;
+            }
+        }
+
+        void consumePendingTargetIfAny() {
+            SharedPreferences nav = navigationPrefs();
+            String raw = nav.getString(PENDING_KEY, null);
+            if (raw == null) return;
+            try {
+                Map<String, Object> root = JsonLite.object(JsonLite.parse(raw));
+                if (!key.equals(JsonLite.string(root, "noteId"))) return;
+                long expires = JsonLite.integer(root, "expiresAt");
+                nav.edit().remove(PENDING_KEY).commit();
+                if (System.currentTimeMillis() > expires) return;
+                String pageId = JsonLite.string(root, "pageId");
+                Object pointValue = root.get("hasPoint");
+                boolean hasPoint = pointValue instanceof Boolean && (Boolean) pointValue;
+                float x = JsonLite.number(root, "x");
+                float y = JsonLite.number(root, "y");
+                String label = JsonLite.string(root, "label");
+                if (navigate(key, pageId, hasPoint, x, y, label, false)) {
+                    if (!activity.isFinishing() && !activity.isDestroyed())
+                        Toast.makeText(activity, "已跳转到链接目标", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Ignoring invalid pending target", e);
+                nav.edit().remove(PENDING_KEY).commit();
+            }
+        }
+
+        @Override public boolean linkTapMode() { return linkTapActive; }
+
+        @Override public void setLinkTapMode(boolean active) {
+            if (active) enableLinkTap(); else disableLinkTap();
+        }
+
+        void toggleLinkTap() {
+            if (linkTapActive) disableLinkTap(); else enableLinkTap();
+        }
+
+        void enableLinkTap() {
+            try {
+                if (linkTapOverlay != null) return;
+                checkNote();
+                View content = activity.findViewById(android.R.id.content);
+                View editor = anchorView();
+                if (!(content instanceof FrameLayout) || editor == null || !editor.isAttachedToWindow()
+                        || editor.getWidth() <= 0 || editor.getHeight() <= 0) {
+                    toast("请等待编辑器加载完成");
+                    return;
+                }
+                int[] editorLocation = new int[2], contentLocation = new int[2];
+                editor.getLocationInWindow(editorLocation);
+                content.getLocationInWindow(contentLocation);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(editor.getWidth(), editor.getHeight());
+                lp.leftMargin = editorLocation[0] - contentLocation[0];
+                lp.topMargin = editorLocation[1] - contentLocation[1];
+                final TextView overlay = new TextView(activity);
+                overlay.setText("链接跳转模式\n点击手写链接；从大纲面板的 ⋮ 菜单关闭");
+                overlay.setTextSize(12);
+                overlay.setTextColor(0xdd0b3d66);
+                overlay.setGravity(Gravity.TOP | Gravity.END);
+                overlay.setPadding(dp(10), dp(48), dp(10), dp(10));
+                overlay.setBackgroundColor(0x2600a8ff);
+                overlay.setElevation(dp(7));
+                overlay.setContentDescription("链接跳转模式已开启，点击手写链接跳转");
+                final float[] down = new float[2];
+                final int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+                overlay.setOnTouchListener((v, event) -> {
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            down[0] = event.getX();
+                            down[1] = event.getY();
+                            return true;
+                        case MotionEvent.ACTION_UP:
+                            if (Math.abs(event.getX() - down[0]) <= slop
+                                    && Math.abs(event.getY() - down[1]) <= slop)
+                                handleLinkTapAt(event.getX(), event.getY());
+                            return true;
+                        default:
+                            return true;
+                    }
+                });
+                ((FrameLayout) content).addView(overlay, lp);
+                linkTapOverlay = overlay;
+                linkTapActive = true;
+                toast("链接点击模式已开启：点击手写链接；从 ⋮ 菜单关闭");
+            } catch (Exception e) {
+                Log.w(TAG, "Link tap mode unavailable", e);
+                toast("无法开启链接点击模式");
+            }
+        }
+
+        void disableLinkTap() {
+            linkTapActive = false;
+            View overlay = linkTapOverlay;
+            linkTapOverlay = null;
+            if (overlay != null && overlay.getParent() instanceof ViewGroup)
+                ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }
+
+        void handleLinkTapAt(float x, float y) {
+            try {
+                checkNote();
+                Object objectManager = call(composer, "getObjectManager");
+                Object zoom = call(objectManager, "getNoteZoomScroller");
+                PointF viewPoint = new PointF(x, y);
+                Object converted = zoom.getClass()
+                    .getMethod("convertViewPointIntoContentPoint", PointF.class).invoke(zoom, viewPoint);
+                if (!(converted instanceof PointF)) throw new IllegalStateException("No content point");
+                PointF contentPoint = (PointF) converted;
+                int page;
+                try {
+                    page = ((Number) objectManager.getClass()
+                        .getMethod("getPageIndexByXY", float.class, float.class)
+                        .invoke(objectManager, contentPoint.x, contentPoint.y)).intValue();
+                } catch (Exception ignored) {
+                    page = (Integer) call(composer, "getCurrentPageIndex");
+                }
+                if (page < 0) {
+                    toast("未找到手写链接");
+                    return;
+                }
+                Object doc = call(composer, "getDoc");
+                Object spenPage = callInt(doc, "getPage", page);
+                Object offset = call(spenPage, "getOffset");
+                int ox = ((Number) field(offset, "x")).intValue();
+                int oy = ((Number) field(offset, "y")).intValue();
+                int width = ((Number) call(spenPage, "getWidth")).intValue();
+                int height = ((Number) call(spenPage, "getHeight")).intValue();
+                if (width <= 0 || height <= 0) throw new IllegalStateException("Invalid page size");
+                float nx = (contentPoint.x - ox) / width;
+                float ny = (contentPoint.y - oy) / height;
+                if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) {
+                    toast("这里没有可点击的链接");
+                    return;
+                }
+                String pageId = pageId(manager(), page);
+                NavigationLink link = links().findAt(pageId, nx, ny);
+                if (link == null) {
+                    toast("这里没有手写链接");
+                    return;
+                }
+                disableLinkTap();
+                navigate(link.targetNoteId, link.targetPageId, true, link.targetX, link.targetY,
+                    link.sourceLabel(), true);
+            } catch (Exception e) {
+                Log.w(TAG, "Link tap failed", e);
+                toast("链接点击失败，请重试");
+            }
+        }
+
+        void appendHandwriting(String title, String pageId, OutlineTree.Region region) throws Exception {
+            if (!finishEdit()) return;
+            checkNote();
+            if (index(pageId) < 0) throw new IllegalArgumentException("Handwriting page no longer exists");
+            OutlineTree next = tree.add(-1, title, pageId, region);
+            save(next);
+            refresh();
+            int position = next.size() - 1;
+            int visibleIndex = visible == null ? -1 : visible.indexOf(position);
+            if (list != null && visibleIndex >= 0) list.setSelection(visibleIndex);
+            toast("已添加手写大纲标题，长按可重命名");
+        }
+
+        @Override public void replaceOutline(OutlineTree next) throws Exception {
+            if (!finishEdit()) throw new IllegalStateException("Outline edit in progress");
+            checkNote();
+            changed(next);
+        }
+
         void checkNote() throws Exception {
-            if (activity.isFinishing() || activity.isDestroyed() || !key.equals(noteId())
+            if (activity.isFinishing() || activity.isDestroyed() || !key.equals(resolveNoteId())
                 || (owner != null && owner.session != this))
                 throw new IllegalStateException("Note changed");
         }
@@ -729,7 +1207,15 @@ public final class NoteOutline {
                 // O01 entries lack level and collapsed. Read as expanded roots.
                 int level = e.has("level") ? e.getInt("level") : 0;
                 boolean collapsed = e.has("collapsed") && e.getBoolean("collapsed");
-                decoded.add(new OutlineTree.Entry(e.getString("title"), e.getString("pageId"), level, collapsed));
+                OutlineTree.Region region = null;
+                if (e.has("anchor")) {
+                    JSONObject anchor = e.getJSONObject("anchor");
+                    region = new OutlineTree.Region((float) anchor.getDouble("left"),
+                        (float) anchor.getDouble("top"), (float) anchor.getDouble("right"),
+                        (float) anchor.getDouble("bottom"));
+                }
+                decoded.add(new OutlineTree.Entry(e.getString("title"), e.getString("pageId"), level,
+                    collapsed, region));
             }
             return new OutlineTree(decoded);
         }
@@ -751,8 +1237,11 @@ public final class NoteOutline {
             JSONArray array = new JSONArray();
             for (int i = 0; i < next.size(); i++) {
                 OutlineTree.Entry e = next.get(i);
-                array.put(new JSONObject().put("title", e.title).put("pageId", e.pageId)
-                    .put("level", e.level).put("collapsed", e.collapsed));
+                JSONObject item = new JSONObject().put("title", e.title).put("pageId", e.pageId)
+                    .put("level", e.level).put("collapsed", e.collapsed);
+                if (e.region != null) item.put("anchor", new JSONObject().put("left", e.region.left)
+                    .put("top", e.region.top).put("right", e.region.right).put("bottom", e.region.bottom));
+                array.put(item);
             }
             String encoded = array.toString();
             SharedPreferences.Editor editor = prefs.edit().putString(key, encoded);
@@ -768,7 +1257,7 @@ public final class NoteOutline {
         }
 
         void refresh() {
-            visible = tree.visible();
+            if (tree != null) visible = tree.visible();
             if (adapter != null) adapter.notifyDataSetChanged();
             if (heading != null) heading.setText("大纲");
             updateAddLabel();
@@ -828,7 +1317,7 @@ public final class NoteOutline {
             owner.gesture(heading, false);
             addButton = icon("plus", "添加当前页标题", () -> edit(-1, -1));
             header.addView(addButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            ImageButton transfer = icon("more", "大纲备份与恢复", null);
+            ImageButton transfer = icon("more", "大纲、导航与备份菜单", null);
             transfer.setOnClickListener(v -> transferMenu(transfer));
             header.addView(transfer, new LinearLayout.LayoutParams(dp(48), dp(48)));
             header.addView(icon("close", "关闭大纲", owner::requestClose), new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -894,9 +1383,17 @@ public final class NoteOutline {
             PopupMenu menu = new PopupMenu(activity, anchorView);
             activePopup = menu;
             ArrayList<Runnable> actions = new ArrayList<>();
+            addAction(menu, actions, "目录与搜索", () -> NoteNavigator.showDirectory(this));
+            addAction(menu, actions, "链接与反向链接", () -> NoteNavigator.showLinks(this));
+            if (history().canGoBack())
+                addAction(menu, actions, "返回上一位置", () -> NoteNavigator.goBack(this));
+            addAction(menu, actions, "跳转历史", () -> NoteNavigator.showHistory(this));
+            addAction(menu, actions, "知识图谱", () -> NoteNavigator.showGraph(this));
+            addAction(menu, actions, "批量编辑大纲", () -> NoteNavigator.showBulk(this));
+            addAction(menu, actions, linkTapActive ? "关闭链接点击模式" : "开启链接点击模式", this::toggleLinkTap);
             addAction(menu, actions, "导出大纲备份", () -> startTransfer(false, false));
             addAction(menu, actions, "导出 Markdown", () -> startTransfer(false, true));
-            addAction(menu, actions, "导入大纲备份", () -> startTransfer(true, false));
+            addAction(menu, actions, "导入目录（大纲备份 / PDF 提取）", () -> startTransfer(true, false));
             if (canUndoImport()) addAction(menu, actions, "撤销上次导入", this::undoImport);
             menu.setOnMenuItemClickListener(item -> { actions.get(item.getItemId()).run(); return true; });
             menu.setOnDismissListener(ignored -> { if (activePopup == menu) activePopup = null; });
@@ -945,6 +1442,8 @@ public final class NoteOutline {
             String message = "备份 " + source.tree.size() + " 项，当前大纲 " + tree.size() + " 项。\n";
             message += preview.sameNote ? "同一本笔记：按页面 ID 恢复。" :
                 "不同笔记：将按备份页码匹配，内容不同可能导致标题指向错误页面。";
+            if (source.noteId.startsWith("pdf-toc:"))
+                message += "\nPDF 目录：仅按页码匹配，不读取 PDF 正文。";
             if (preview.missing > 0) message += "\n" + preview.missing + " 项找不到对应页面，将保留标题并标记失效。";
             if (tree.size() > 0) message += "\n替换或追加前将保留一次撤销记录。";
             if (tree.size() + preview.tree.size() > OutlineTree.MAX_ENTRIES) message += "\n追加后超过 500 项，仅可替换。";
@@ -1160,17 +1659,10 @@ public final class NoteOutline {
         void jump(int i) {
             try {
                 if (!finishEdit()) return;
-                checkNote();
-                int page = index(tree.get(i).pageId);
-                if (page < 0) { toast("原页面已经删除"); return; }
-                // Same page navigation path as the native thumbnail click, without hiding the list.
-                call(call(composer, "getObjectManager"), "clearSelectObject");
-                Object scroll = call(call(composer, "getComposerControllerManager"), "getScrollController");
-                callInt(scroll, "goToPage", page);
-                selectedPageId = null;
-                currentPage = page;
-                updateAddLabel();
-                refresh();
+                OutlineTree.Entry entry = tree.get(i);
+                navigate(key, entry.pageId, entry.region != null,
+                    entry.region == null ? 0f : entry.region.centerX(),
+                    entry.region == null ? 0f : entry.region.centerY(), entry.title, true);
             } catch (Exception e) { error(e); }
         }
 

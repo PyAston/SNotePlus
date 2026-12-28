@@ -84,7 +84,7 @@ final class OutlineTransfer {
                     missing++;
                 }
             }
-            result.add(new OutlineTree.Entry(entry.title, id, entry.level, entry.collapsed));
+            result.add(new OutlineTree.Entry(entry.title, id, entry.level, entry.collapsed, entry.region));
         }
         return new Mapped(new OutlineTree(result), missing, same);
     }
@@ -107,7 +107,9 @@ final class OutlineTransfer {
             title = title.replaceAll("([\\x60*_{}\\[\\]<>#+!|~])", "\\\\$1");
             result.append("- ").append(title).append(" （");
             int page = source.pageNumbers.get(i);
-            result.append(page < 0 ? "页面失效" : "第 " + page + " 页").append("）\n");
+            result.append(page < 0 ? "页面失效" : "第 " + page + " 页");
+            if (e.region != null) result.append("，手写区");
+            result.append("）\n");
         }
         return result.toString();
     }

@@ -1,31 +1,69 @@
 package io.github.pyaston.snoteplus.extension;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /** Preorder outline. Each entry's depth describes its parent; a subtree is contiguous. */
 final class OutlineTree {
     static final int MAX_LEVEL = 7; // 8 visible levels, root = 0.
     static final int MAX_ENTRIES = 500;
 
+    /** Optional normalized page-local rectangle for a handwriting heading. */
+    static final class Region {
+        final float left;
+        final float top;
+        final float right;
+        final float bottom;
+
+        Region(float left, float top, float right, float bottom) {
+            coordinate(left, "left");
+            coordinate(top, "top");
+            coordinate(right, "right");
+            coordinate(bottom, "bottom");
+            if (right <= left || bottom <= top)
+                throw new IllegalArgumentException("Outline region must have positive size");
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+        }
+
+        float centerX() { return (left + right) / 2f; }
+        float centerY() { return (top + bottom) / 2f; }
+
+        private static void coordinate(float value, String name) {
+            if (Float.isNaN(value) || Float.isInfinite(value) || value < 0f || value > 1f)
+                throw new IllegalArgumentException("Invalid outline coordinate: " + name);
+        }
+    }
+
     static final class Entry {
         final String title;
         final String pageId;
         final int level;
         final boolean collapsed;
+        final Region region;
 
         Entry(String title, String pageId, int level, boolean collapsed) {
+            this(title, pageId, level, collapsed, null);
+        }
+
+        Entry(String title, String pageId, int level, boolean collapsed, Region region) {
             if (title == null || title.trim().isEmpty() || pageId == null || pageId.isEmpty())
                 throw new IllegalArgumentException("Empty outline entry");
             this.title = title;
             this.pageId = pageId;
             this.level = level;
             this.collapsed = collapsed;
+            this.region = region;
         }
 
-        Entry level(int value) { return new Entry(title, pageId, value, collapsed); }
-        Entry title(String value) { return new Entry(value, pageId, level, collapsed); }
-        Entry collapsed(boolean value) { return new Entry(title, pageId, level, value); }
+        Entry level(int value) { return new Entry(title, pageId, value, collapsed, region); }
+        Entry title(String value) { return new Entry(value, pageId, level, collapsed, region); }
+        Entry collapsed(boolean value) { return new Entry(title, pageId, level, value, region); }
     }
 
     private final ArrayList<Entry> entries;
@@ -89,11 +127,15 @@ final class OutlineTree {
     }
 
     OutlineTree add(int parent, String title, String pageId) {
+        return add(parent, title, pageId, null);
+    }
+
+    OutlineTree add(int parent, String title, String pageId, Region region) {
         if (size() >= MAX_ENTRIES) throw new IllegalArgumentException("Too many outline entries");
         int level = parent < 0 ? 0 : get(parent).level + 1;
         ArrayList<Entry> next = copy();
         if (parent >= 0) next.set(parent, get(parent).collapsed(false));
-        next.add(parent < 0 ? size() : end(parent), new Entry(title, pageId, level, false));
+        next.add(parent < 0 ? size() : end(parent), new Entry(title, pageId, level, false, region));
         return new OutlineTree(next);
     }
 
@@ -108,6 +150,55 @@ final class OutlineTree {
         ArrayList<Entry> next = copy();
         next.set(i, get(i).collapsed(!get(i).collapsed));
         return new OutlineTree(next);
+    }
+
+    /** Expand every heading without changing hierarchy or anchors. */
+    OutlineTree expandAll() {
+        ArrayList<Entry> next = copy();
+        boolean changed = false;
+        for (int i = 0; i < next.size(); i++) {
+            if (next.get(i).collapsed) {
+                next.set(i, next.get(i).collapsed(false));
+                changed = true;
+            }
+        }
+        return changed ? new OutlineTree(next) : this;
+    }
+
+    /** Collapse every heading that has children, for compact browsing. */
+    OutlineTree collapseAll() {
+        ArrayList<Entry> next = copy();
+        boolean changed = false;
+        for (int i = 0; i < next.size(); i++) {
+            if (hasChildren(i) && !next.get(i).collapsed) {
+                next.set(i, next.get(i).collapsed(true));
+                changed = true;
+            }
+        }
+        return changed ? new OutlineTree(next) : this;
+    }
+
+    /** Indices of entries whose title contains the trimmed query, case-insensitively. */
+    List<Integer> search(String query) {
+        String normalized = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        ArrayList<Integer> result = new ArrayList<>();
+        if (normalized.isEmpty()) return result;
+        for (int i = 0; i < size(); i++)
+            if (get(i).title.toLowerCase(Locale.ROOT).contains(normalized)) result.add(i);
+        return result;
+    }
+
+    /**
+     * Remove headings whose anchors are not in the supplied set. Descendants are
+     * retained and promoted, exactly as with single-heading delete.
+     */
+    OutlineTree retainPages(Set<String> pageIds) {
+        if (pageIds == null) throw new IllegalArgumentException("Missing page set");
+        Set<String> allowed = new LinkedHashSet<>(pageIds);
+        OutlineTree next = this;
+        for (int i = next.size() - 1; i >= 0; i--)
+            if (!allowed.contains(next.get(i).pageId)) next = next.delete(i);
+        return next;
     }
 
     boolean canIndent(int i) {

@@ -59,6 +59,21 @@ public class OutlineTransferTest {
         for (int i = 0; i < OutlineTree.MAX_ENTRIES; i++) full.add(e("title","a",0,false));
         try { OutlineTransfer.append(new OutlineTree(full), tree); throw new AssertionError("overflow accepted"); }
         catch (IllegalArgumentException expected) { checks++; }
+        OutlineTree.Region region = new OutlineTree.Region(.2f, .1f, .7f, .35f);
+        OutlineTree handwriting = new OutlineTree(Arrays.asList(
+            new OutlineTree.Entry("手写标题", "a", 0, false, region),
+            new OutlineTree.Entry("子标题", "b", 1, false)));
+        OutlineTransfer.Snapshot handwritingSnapshot = OutlineTransfer.capture("note-H", handwriting, pages("a", "b"));
+        OutlineTransfer.Mapped handwritingMapped = OutlineTransfer.map(handwritingSnapshot, "note-H", pages("b", "a"));
+        check(handwritingMapped.tree.get(0).region == region, "same-note import preserves handwriting region");
+        OutlineTransfer.Mapped handwritingCross = OutlineTransfer.map(handwritingSnapshot, "note-X", pages("x", "y"));
+        check(handwritingCross.tree.get(0).region == region, "cross-note import preserves handwriting region");
+        check(handwritingSnapshot.pageNumbers.equals(Arrays.asList(1, 2)), "handwriting snapshot pages");
+        check(OutlineTransfer.markdown(handwritingSnapshot).contains("第 1 页，手写区"),
+            "markdown identifies handwriting headings");
+        check(OutlineTransfer.append(new OutlineTree(Arrays.asList(
+            new OutlineTree.Entry("A", "a", 0, false))), handwriting).get(1).region == region,
+            "append preserves handwriting region");
         System.out.println("OutlineTransfer: " + checks + " checks passed");
     }
 }

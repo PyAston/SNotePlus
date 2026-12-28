@@ -1,6 +1,10 @@
 # Samsung Notes / Morphe integration investigation
 
-Status: **NOT IMPLEMENTED**. The JVM core is not an APK patch.
+Status: **PARTIAL PROTOTYPE**. The JVM core is not an APK patch. The optional
+Morphe bundle in `morphe/` now implements the C01 cover-export experiment and
+the O01/O18 outline and navigation experiments; see `FEATURES.md` and
+`NAVIGATION.md` for the exact split between models, compiled UI and physical-device
+verification. Cloud/account features remain unimplemented.
 
 ## Prerequisites
 

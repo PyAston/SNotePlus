@@ -76,6 +76,49 @@ public class OutlineTreeTest {
         shape(complex.moveSiblingTo(1,3), "A:0 D:1 B:1 C:2 E:0");
         check(drag.toggle(0).moveSiblingTo(0,5).get(5).collapsed, "drag retains collapse state");
         check(drag.moveSiblingTo(0,5).get(6).pageId.equals("page-a"), "drag retains page anchor");
+
+        OutlineTree.Region region = new OutlineTree.Region(.15f, .25f, .55f, .65f);
+        check(Math.abs(region.centerX() - .35f) < 0.0001f && Math.abs(region.centerY() - .45f) < 0.0001f,
+            "normalized region center");
+        OutlineTree handwriting = t(e("A", 0), e("B", 0)).add(-1, "手写选区", "page-H", region);
+        check(handwriting.get(2).region == region && handwriting.get(2).level == 0, "handwriting region retained");
+        check(handwriting.rename(2, "C语言").get(2).region == region, "rename retains handwriting region");
+        check(handwriting.moveUp(2).get(1).region == region, "move retains handwriting region");
+        check(handwriting.moveUp(2).get(1).title.equals("手写选区"), "move retains title");
+        OutlineTree regionNesting = t(e("A", 0), e("B", 1)).add(1, "手写", "page-H", region);
+        OutlineTree regionIndented = t(e("A", 0), e("B", 0)).add(-1, "手写", "page-H", region);
+        check(regionIndented.indent(2).get(2).region == region
+            && regionIndented.indent(2).get(2).level == 1, "indent retains handwriting region");
+        check(regionIndented.indent(2).outdent(2).size() == 3,
+            "outdent after indent keeps entries");
+        try { new OutlineTree.Region(.5f, .2f, .5f, .4f); throw new AssertionError("zero region accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        try { new OutlineTree.Region(-.1f, .2f, .5f, .4f); throw new AssertionError("negative region accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        try { new OutlineTree.Region(.1f, .2f, 1.1f, .4f); throw new AssertionError("oversized region accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        check(regionNesting.size() == 3, "region nesting setup");
+
+        OutlineTree searchable = t(e("Alpha", 0), e("beta", 0), e("Gamma", 1));
+        check(searchable.search(" ALP ").equals(Arrays.asList(0)), "case-insensitive outline search");
+        check(searchable.search("a").size() == 3, "search returns all matches in order");
+        check(searchable.search("").isEmpty() && searchable.search("missing").isEmpty(), "empty search");
+        OutlineTree collapsible = t(e("A", 0), e("B", 1), e("C", 2), e("D", 0));
+        OutlineTree collapsed = collapsible.collapseAll();
+        check(collapsed.get(0).collapsed && collapsed.get(1).collapsed && !collapsed.get(3).collapsed,
+            "collapse all only marks parents");
+        check(collapsed.visible().equals(Arrays.asList(0, 3)), "collapse all hides descendants");
+        check(collapsed.expandAll().visible().size() == 4, "expand all restores visibility");
+        check(collapsible.expandAll() == collapsible && collapsible.visible().size() == 4,
+            "expand all no-op when already expanded");
+        OutlineTree bulk = t(e("A", 0), e("B", 1), e("C", 0), e("D", 1));
+        OutlineTree retained = bulk.retainPages(new java.util.HashSet<>(Arrays.asList("page-A", "page-C")));
+        shape(retained, "A:0 C:0");
+        check(retained.search("A").size() == 1 && retained.get(0).pageId.equals("page-A"),
+            "bulk remove keeps valid headings");
+        check(bulk.size() == 4, "bulk remove does not mutate");
+        try { bulk.retainPages(null); throw new AssertionError("null page set accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
         System.out.println("OutlineTree: " + checks + " checks passed");
     }
 }

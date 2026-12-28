@@ -79,3 +79,16 @@ It also declares selection modes/types including `TYPE_LASSO`, `TYPE_RECT`, `TYP
 
 ## Build status
 The O18 model test workflow passed. The experimental MPP build workflow for the current branch completed successfully. Neither result proves the new UI or selection integration works on a device.
+
+## Subsequent navigation integration findings (4.4.46.22)
+
+Additional DEX table checks for the implemented navigation UI confirmed:
+
+- `ComposerViewPresenter.getDoc()` returns `SpenWNote`; `getObjectManager()` returns `ObjectManager`; `getPageManager()` and `getComposerControllerManager()` are also present on the exact target.
+- `ObjectManager.getNoteZoomScroller()` returns `ISpenNoteZoomScroller`; `ObjectManager.getPageIndexByXY(float,float)` is referenced in `classes11.dex`.
+- `SpenWNote.getPage(int)`, `SpenWPage.getOffset()`, `getWidth()`, `getHeight()` and `getId()` are present; these are used to convert normalized anchors to page-local content coordinates.
+- `PageInfo.getPageId()` / `getPageIndex()` plus `PageManager.indexOf(String)` are the stable page identity path.
+- The APK contains the deeplink string `applink://com.samsung.android.app.notes/SelectNote?noteId=` in `classes3.dex`. The extension now launches this URI with the current clone package. The route still needs a physical-device test.
+- `ISpenNoteZoomScroller.scrollToContentRect(RectF)` is present in `classes6.dex` and `classes11.dex` variants; `convertViewPointIntoContentPoint(PointF)` is present in `classes11.dex`. Runtime availability in the main composer process must be verified.
+
+These are static API findings only. The new outline/link UI is compiled in CI and guarded by reflection; none of the above replaces device acceptance.
