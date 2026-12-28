@@ -28,10 +28,15 @@ private object OutlineThumbnailClick : Fingerprint(
     parameters = listOf("Landroid/widget/AdapterView;", "Landroid/view/View;", "I", "J"),
 )
 
+private const val COMPOSER = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/composer/ComposerViewPresenter;"
+private object OutlineComposerInit : Fingerprint(definingClass = COMPOSER, name = "initView", returnType = "V", parameters = emptyList())
+private object OutlineComposerResume : Fingerprint(definingClass = COMPOSER, name = "onResume", returnType = "V", parameters = emptyList())
+private object OutlineComposerRelease : Fingerprint(definingClass = COMPOSER, name = "releaseView", returnType = "V", parameters = listOf("Z", "Z"))
+
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
     name = "O01 - Custom note outline (experimental)",
-    description = "O02: local hierarchical outline with expandable subtrees, sibling ordering, promotion and demotion. Opens from page thumbnail and page list More menus. Does not modify note contents.",
+    description = "O03: non-modal floating outline with a top-right toggle, hierarchical editing and page navigation. Legacy thumbnail menu still opens the panel. Does not modify note contents.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -43,6 +48,11 @@ val outlinePatch = bytecodePatch(
     ))
     extendWith("extensions/snoteplus.mpe")
     execute {
+        val ready = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReady(Ljava/lang/Object;)V"
+        OutlineComposerInit.method.addInstructions(0, ready)
+        OutlineComposerResume.method.addInstructions(0, ready)
+        OutlineComposerRelease.method.addInstructions(0,
+            "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReleased(Ljava/lang/Object;)V")
         // MoreMenuListPopup.show: map initialized, before allocating the labels array.
         OutlineThumbnailMenu.method.addInstructions(
             13,
@@ -71,3 +81,4 @@ val outlinePatch = bytecodePatch(
         )
     }
 }
+
