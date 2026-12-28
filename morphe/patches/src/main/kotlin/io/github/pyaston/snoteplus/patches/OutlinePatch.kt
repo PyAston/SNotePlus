@@ -44,7 +44,7 @@ private object OutlineNativeMenuPrepare : Fingerprint(
 )
 
 private object OutlineNativeMenuItemSelected : Fingerprint(
-    definingClass = COMPOSER_FRAGMENT, name = "onOptionsItemSelected", returnType = "Z",
+    definingClass = COMPOSER_FRAGMENT, name = "onFragmentOptionsItemSelected", returnType = "Z",
     parameters = listOf("Landroid/view/MenuItem;"),
 )
 
@@ -87,8 +87,9 @@ val outlinePatch = bytecodePatch(
         val o18Probe = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
         OutlineNativeMenuCreate.method.addInstructions(0, menu + "\n" + o18Probe)
         OutlineNativeMenuPrepare.method.addInstructions(0, menu + "\n" + o18Probe)
-        // Samsung routes this toolbar item through the fragment callback;
-        // MenuItem.OnMenuItemClickListener is not dispatched on this path.
+        // Verified in 4.4.46.22 classes11.dex: onFragmentOptionsItemSelected(MenuItem)Z.
+        // It has three local registers and delegates to mOptionMenu.onOptionsItemSelected.
+        // Consume only the O18 item before the original dispatch.
         OutlineNativeMenuItemSelected.method.addInstructions(0, """
             invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenuItem(Ljava/lang/Object;Landroid/view/MenuItem;)Z
             move-result v0
