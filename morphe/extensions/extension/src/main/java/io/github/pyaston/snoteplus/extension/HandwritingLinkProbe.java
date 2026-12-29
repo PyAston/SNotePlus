@@ -52,7 +52,7 @@ public final class HandwritingLinkProbe {
                     Log.i(TAG, "R5.1 toolbar probe pass=" + pass
                             + ", manager=" + itemManager.getClass().getName()
                             + ", activity=" + host.getClass().getName());
-                    inspectManagerFields(itemManager);
+                    inspectManagerFields(itemManager, host);
                     View decor = host.getWindow().getDecorView();
                     int[] visited = new int[] {0};
                     dumpViewTree(decor, 0, visited, host);
@@ -66,7 +66,7 @@ public final class HandwritingLinkProbe {
         }
     }
 
-    private static void inspectManagerFields(Object manager) {
+    private static void inspectManagerFields(Object manager, Activity activity) {
         for (Class<?> type = manager.getClass(); type != null; type = type.getSuperclass()) {
             for (Field f : type.getDeclaredFields()) {
                 try {
@@ -77,7 +77,7 @@ public final class HandwritingLinkProbe {
                         View v = (View) value;
                         Log.i(TAG, "managerView field=" + f.getName()
                                 + ", type=" + v.getClass().getName()
-                                + ", id=" + viewId(v, v.getContext())
+                                + ", id=" + viewId(v, activity)
                                 + ", size=" + v.getWidth() + "x" + v.getHeight());
                     } else if (value instanceof ViewGroup) {
                         ViewGroup g = (ViewGroup) value;
