@@ -140,6 +140,46 @@ public final class NoteOutline {
         } catch (Exception e) { Log.d(TAG, "Page indicator deferred"); }
     }
 
+    // O18-R4: reuse the existing outline storage and stable page IDs.
+    public static void addFromSelection(Object composer, int count, int reportedPage) throws Exception {
+        Session snapshot = new Session(composer, null);
+        Object manager = snapshot.manager();
+        int current = (Integer) call(composer, "getCurrentPageIndex");
+        int page = reportedPage >= 0 ? reportedPage : current;
+        String id = snapshot.pageId(manager, page);
+        EditText title = new EditText(snapshot.activity);
+        title.setSingleLine(true);
+        title.setText("第 " + (page + 1) + " 页手写标题");
+        title.selectAll();
+        new AlertDialog.Builder(snapshot.activity)
+            .setTitle("添加手写大纲")
+            .setMessage("选中 " + count + " 个笔迹。目标：第 " + (page + 1) + " 页。"
+                + (reportedPage < 0 ? " 未取得笔迹所属页，请确认选区确实位于该页。" : "")
+                + " 此版本仅支持页面跳转。")
+            .setView(title)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认添加", (dialog, which) -> {
+                try {
+                    snapshot.checkNote();
+                    if (snapshot.index(id) < 0) throw new IllegalStateException("Page removed");
+                    String name = title.getText().toString().trim();
+                    if (name.isEmpty()) throw new IllegalArgumentException("Empty title");
+                    Floating f = floating(composer);
+                    Session target = f.session;
+                    if (target != null) {
+                        if (!target.finishEdit()) return;
+                        target.checkNote();
+                        target.changed(target.tree.add(-1, name, id));
+                    } else {
+                        snapshot.read();
+                        snapshot.save(snapshot.tree.add(-1, name, id));
+                        f.open(new Session(composer, null));
+                    }
+                    snapshot.toast("已添加手写大纲");
+                } catch (Exception e) { snapshot.error(e); }
+            }).show();
+    }
+
     private static void installMenu(Activity a, Object composer, Menu menu) {
         MenuItem item = menu.findItem(TOOLBAR_ID);
         if (item == null) {
