@@ -65,6 +65,20 @@ public class HandwritingLinkTest {
         HandwritingLinkIndex atLimit = new HandwritingLinkIndex(full);
         invalid(() -> atLimit.upsert(link("overflow", "page", .1f, .1f, .2f, .2f, "target", .5f, .5f)),
             "link limit");
+        // Persistence codec: round-trip Unicode labels and stable page IDs.
+        String encoded = HandwritingLinkCodec.encode(index);
+        HandwritingLinkIndex decoded = HandwritingLinkCodec.decode(encoded);
+        check(decoded.size() == 3, "codec round-trip count");
+        check(decoded.get(1).label.equals("C语言"), "codec preserves Unicode label");
+        check(decoded.get(1).sourcePageId.equals("page-1"), "codec preserves source page ID");
+        check(decoded.get(1).targetPageId.equals("page-3"), "codec preserves target page ID");
+        check(decoded.findAt("page-1", .4f, .4f).id.equals("exact"), "codec preserves hit testing");
+        check(HandwritingLinkCodec.decode("SNOTEPLUS-HWLINKS/1\n").size() == 0, "codec empty index");
+        invalid(() -> HandwritingLinkCodec.decode(""), "codec rejects empty payload");
+        invalid(() -> HandwritingLinkCodec.decode("SNOTEPLUS-HWLINKS/2\n"), "codec rejects unknown version");
+        invalid(() -> HandwritingLinkCodec.decode("SNOTEPLUS-HWLINKS/1\nnot-a-record\n"), "codec rejects malformed record");
+        invalid(() -> HandwritingLinkCodec.decode("SNOTEPLUS-HWLINKS/1\n!,,,0,0,1,1,,0.5,0.5\n"),
+            "codec rejects invalid base64/record");
         System.out.println("HandwritingLink: " + checks + " checks passed");
     }
 }

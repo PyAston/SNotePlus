@@ -31,11 +31,11 @@ A user can select a handwritten label such as “C语言” on page 1, choose �
 - [x] Immutable link anchor model with coordinate validation.
 - [x] Immutable per-note link index, hit testing and overlap resolution.
 - [x] JVM tests for page isolation, coordinate bounds, overlapping regions, CRUD and limits.
-- [ ] Confirm native lasso selection model and obtain selected stroke IDs / page-space bounds.
+- [x] Confirm native selected-object list and pure-stroke gate; R5.2 reads selected stroke objects and page indices.\n- [ ] Resolve `getPageIndex() == -1` cases using selected-page association without guessing.
 - [ ] Confirm page-content coordinate transform and destination viewport positioning API.
-- [ ] Add persistent metadata codec/store under a separate SharedPreferences namespace.
-- [ ] Add link-edit and link-navigation UI without changing native writing gesture dispatch.
-- [ ] Build MPP and run on-device regression checks.
+- [x] Add strict versioned persistence codec and per-note SharedPreferences repository in a separate namespace (R5.3 foundation).
+- [ ] Add link-edit and link-navigation UI without changing native writing gesture dispatch.\n- [ ] Resolve page-content coordinate transform and destination viewport positioning against the exact APK before wiring gestures.
+- [ ] Build MPP and run on-device regression checks.\n\n## R5.3 implementation slice\n\n- Added a strict versioned line codec with URL-safe Base64 UTF-8 strings and normalized float coordinates.\n- Added a per-note SharedPreferences repository using its own `snoteplus_handwriting_links_v1` namespace; no Samsung Notes database or cloud records are touched.\n- Corrupt or unsupported stored data fails closed and is never silently replaced with an empty index.\n- CI now round-trips Unicode labels, page IDs and hit testing, and rejects malformed payloads.\n- This slice is persistence infrastructure only. It does not yet create or activate links in the editor.
 
 ## Safety / compatibility constraints
 
