@@ -17,7 +17,7 @@ import java.util.List;
 public final class HandwritingLinkProbe {
     private static final String TAG = "SNotePlus-O18";
     private static final int MENU_ID = 0x6f534e05;
-    private static final String BUILD = "O18-R3";
+    private static final String BUILD = "O18-R4";
 
     private HandwritingLinkProbe() {}
 
@@ -61,7 +61,7 @@ public final class HandwritingLinkProbe {
                 item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
                 item.setContentDescription("诊断三星原生套索选区");
             }
-            item.setTitle("O18-R3 套索测试");
+            item.setTitle("O18-R4 手写大纲");
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
             item.setIcon(android.R.drawable.ic_menu_search);
             item.setVisible(true);
@@ -106,6 +106,9 @@ public final class HandwritingLinkProbe {
                     + ", selectedManager=" + (selectedManager == null ? "null" : selectedManager.getClass().getName()));
 
             int readable = 0;
+            int reportedPage = -1;
+            boolean unknownPage = false;
+            boolean mixedPage = false;
             for (int i = 0; i < objects.size(); i++) {
                 Object object = objects.get(i);
                 if (object == null) {
@@ -114,6 +117,12 @@ public final class HandwritingLinkProbe {
                 }
                 String page = readValue(object, "getPageIndex");
                 String rect = readValue(object, "getRect");
+                try {
+                    int p = Integer.parseInt(page);
+                    if (p < 0) unknownPage = true;
+                    else if (reportedPage >= 0 && reportedPage != p) mixedPage = true;
+                    else reportedPage = p;
+                } catch (NumberFormatException e) { unknownPage = true; }
                 String type = readValue(object, "getType");
                 String id = readValue(object, "getId");
                 Log.i(TAG, "selection[" + i + "] class=" + object.getClass().getName()
@@ -124,6 +133,15 @@ public final class HandwritingLinkProbe {
             String message = objects.isEmpty() ? "没有读取到套索选区"
                     : "选中 " + objects.size() + " 个对象；可读取边界 " + readable + " 个；纯笔迹=" + (pureStroke ? "是" : "否");
             Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+            try {
+                Object pages = call(objectManager, "getSelectedObjectPageList");
+                Log.i(TAG, BUILD + " selected pages=" + String.valueOf(pages));
+            } catch (Exception e) { Log.w(TAG, "Selected page list unavailable", e); }
+            if (mixedPage) {
+                Toast.makeText(activity, "请仅选择同一页的笔迹", Toast.LENGTH_LONG).show();
+            } else if (!objects.isEmpty() && pureStroke && readable == objects.size()) {
+                NoteOutline.addFromSelection(composer, objects.size(), unknownPage ? -1 : reportedPage);
+            }
         } catch (Throwable e) {
             Log.e(TAG, "Native lasso selection read failed", e);
             Toast.makeText(activity, "读取失败：" + e.getClass().getSimpleName() + "，查看 O18 日志", Toast.LENGTH_LONG).show();
