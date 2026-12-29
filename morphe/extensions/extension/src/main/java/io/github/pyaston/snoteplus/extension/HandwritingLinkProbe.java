@@ -17,6 +17,7 @@ import java.util.List;
 public final class HandwritingLinkProbe {
     private static final String TAG = "SNotePlus-O18";
     private static final int MENU_ID = 0x6f534e05;
+    private static final String BUILD = "O18-R3";
 
     private HandwritingLinkProbe() {}
 
@@ -26,7 +27,7 @@ public final class HandwritingLinkProbe {
      */
     public static boolean onNativeMenuItem(Object fragment, MenuItem item) {
         if (item == null || item.getItemId() != MENU_ID) return false;
-        Log.i(TAG, "native onOptionsItemSelected received O18 item");
+        Log.i(TAG, BUILD + " native onOptionsItemSelected received O18 item");
         try {
             Activity activity = (Activity) call(fragment, "getActivity");
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return true;
@@ -50,7 +51,7 @@ public final class HandwritingLinkProbe {
                 Log.w(TAG, "onNativeMenu called with null menu");
                 return;
             }
-            Log.i(TAG, "onNativeMenu reached; menuSize=" + menu.size()
+            Log.i(TAG, BUILD + " onNativeMenu reached; menuSize=" + menu.size()
                     + ", fragment=" + (fragment == null ? "null" : fragment.getClass().getName()));
             Activity activity = (Activity) call(fragment, "getActivity");
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
@@ -60,14 +61,15 @@ public final class HandwritingLinkProbe {
                 item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
                 item.setContentDescription("诊断三星原生套索选区");
             }
-            item.setTitle("O18 读取套索选区");
+            item.setTitle("O18-R3 套索测试");
+            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
             item.setIcon(android.R.drawable.ic_menu_search);
             item.setVisible(true);
             item.setEnabled(true);
             Log.i(TAG, "diagnostic menu item installed; id=" + MENU_ID
                     + ", title=" + item.getTitle() + ", order=" + item.getOrder());
             item.setOnMenuItemClickListener(ignored -> {
-                Log.i(TAG, "diagnostic menu item clicked");
+                Log.i(TAG, BUILD + " diagnostic menu item clicked");
                 Toast.makeText(activity, "O18 点击事件已触发", Toast.LENGTH_SHORT).show();
                 try {
                     Object view = field(fragment, "mComposerView");
