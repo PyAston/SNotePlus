@@ -5,21 +5,123 @@ import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.WeakHashMap;
+import java.util.Map;
 
 /**
  * O18-01 diagnostic only. Reads Samsung Notes' native lasso selection without
  * changing selection, note objects, stroke data, or stylus event dispatch.
  */
 public final class HandwritingLinkProbe {
-    private static final String TAG = "SNotePlus-O18";
+    private static final String TAG = "SNotePlus-R5";
+    private static final Map<Object, Integer> PROBE_COUNTS = new WeakHashMap<>();
     private static final int MENU_ID = 0x6f534e05;
     private static final String BUILD = "O18-R4";
 
     private HandwritingLinkProbe() {}
+
+    /**
+     * R5.1 diagnostic hook. Runs after Samsung's native handwriting-toolbar
+     * manager initializes or refreshes, then records the actual view hierarchy.
+     * This is deliberately read-only: it does not add, remove, or reorder views.
+     */
+    public static void onHwToolbarReady(Object itemManager) {
+        if (itemManager == null) return;
+        try {
+            int count;
+            synchronized (PROBE_COUNTS) {
+                count = PROBE_COUNTS.getOrDefault(itemManager, 0);
+                if (count >= 2) return;
+                PROBE_COUNTS.put(itemManager, count + 1);
+            }
+            Activity activity = null;
+            try { activity = (Activity) field(itemManager, "mActivity"); }
+            catch (Throwable ignored) { }
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            final Activity host = activity;
+            final int pass = count + 1;
+            host.getWindow().getDecorView().postDelayed(() -> {
+                if (host.isFinishing() || host.isDestroyed()) return;
+                try {
+                    Log.i(TAG, "R5.1 toolbar probe pass=" + pass
+                            + ", manager=" + itemManager.getClass().getName()
+                            + ", activity=" + host.getClass().getName());
+                    inspectManagerFields(itemManager);
+                    View decor = host.getWindow().getDecorView();
+                    int[] visited = new int[] {0};
+                    dumpViewTree(decor, 0, visited, host);
+                    Log.i(TAG, "R5.1 toolbar probe end; visited=" + visited[0]);
+                } catch (Throwable e) {
+                    Log.e(TAG, "R5.1 toolbar probe failed", e);
+                }
+            }, 450);
+        } catch (Throwable e) {
+            Log.e(TAG, "R5.1 toolbar hook failed", e);
+        }
+    }
+
+    private static void inspectManagerFields(Object manager) {
+        for (Class<?> type = manager.getClass(); type != null; type = type.getSuperclass()) {
+            for (Field f : type.getDeclaredFields()) {
+                try {
+                    f.setAccessible(true);
+                    Object value = f.get(manager);
+                    if (value == null) continue;
+                    if (value instanceof View) {
+                        View v = (View) value;
+                        Log.i(TAG, "managerView field=" + f.getName()
+                                + ", type=" + v.getClass().getName()
+                                + ", id=" + viewId(v, v.getContext())
+                                + ", size=" + v.getWidth() + "x" + v.getHeight());
+                    } else if (value instanceof ViewGroup) {
+                        ViewGroup g = (ViewGroup) value;
+                        Log.i(TAG, "managerGroup field=" + f.getName()
+                                + ", type=" + g.getClass().getName()
+                                + ", children=" + g.getChildCount());
+                    } else if (value instanceof Activity) {
+                        Log.i(TAG, "managerActivity field=" + f.getName());
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private static void dumpViewTree(View view, int depth, int[] visited, Activity activity) {
+        if (view == null || depth > 9 || visited[0] >= 220) return;
+        visited[0]++;
+        StringBuilder line = new StringBuilder("view ");
+        for (int i = 0; i < depth; i++) line.append("  ");
+        line.append(view.getClass().getName())
+            .append(" id=").append(viewId(view, activity))
+            .append(" size=").append(view.getWidth()).append("x").append(view.getHeight())
+            .append(" vis=").append(view.getVisibility())
+            .append(" desc=").append(String.valueOf(view.getContentDescription()));
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && text.length() > 0) line.append(" text=").append(text);
+        }
+        Log.i(TAG, line.toString());
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                dumpViewTree(group.getChildAt(i), depth + 1, visited, activity);
+                if (visited[0] >= 220) return;
+            }
+        }
+    }
+
+    private static String viewId(View view, Activity activity) {
+        int id = view.getId();
+        if (id == View.NO_ID) return "NO_ID";
+        try { return activity.getResources().getResourceEntryName(id) + "(0x" + Integer.toHexString(id) + ")"; }
+        catch (Throwable ignored) { return "0x" + Integer.toHexString(id); }
+    }
 
     /**
      * Fallback dispatch hook: Samsung Notes routes toolbar actions through the
