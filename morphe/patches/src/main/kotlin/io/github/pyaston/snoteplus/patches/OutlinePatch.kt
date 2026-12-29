@@ -34,20 +34,6 @@ private object OutlineComposerResume : Fingerprint(definingClass = COMPOSER, nam
 private object OutlineComposerRelease : Fingerprint(definingClass = COMPOSER, name = "releaseView", returnType = "V", parameters = listOf("Z", "Z"))
 
 private const val COMPOSER_FRAGMENT = "Lcom/samsung/android/support/senl/nt/composer/main/base/view/BaseComposerFragment;"
-private object OutlineNativeMenuCreate : Fingerprint(
-    definingClass = COMPOSER_FRAGMENT, name = "onCreateFragmentOptionMenu", returnType = "V",
-    parameters = listOf("Landroid/view/Menu;", "Lcom/samsung/android/support/senl/nt/base/winset/view/toolbar/IMenuInflater;"),
-)
-private object OutlineNativeMenuPrepare : Fingerprint(
-    definingClass = COMPOSER_FRAGMENT, name = "onPrepareFragmentOptionMenu", returnType = "V",
-    parameters = listOf("Landroid/view/Menu;"),
-)
-
-private object OutlineNativeMenuItemSelected : Fingerprint(
-    definingClass = COMPOSER_FRAGMENT, name = "onFragmentOptionsItemSelected", returnType = "Z",
-    parameters = listOf("Landroid/view/MenuItem;"),
-)
-
 private object OutlinePageChanged : Fingerprint(
     definingClass = "Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/composer/AbsComposerViewPresenter;",
     name = "onPageIndexChanged", returnType = "V", parameters = listOf("I"),
@@ -68,8 +54,8 @@ private object HwToolbarItemListUpdate : Fingerprint(
 
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
-    name = "O01 - Custom note outline + R5 handwriting toolbar (experimental)",
-    description = "O07 outline features with R5 native handwriting-toolbar discovery; removes experimental top app-bar entries.",
+    name = "O01 - Custom note outline + R5.2 handwriting toolbar (experimental)",
+    description = "R5.2: one extension-owned handwriting toolbar entry, preserves native top actions. O07 outline and R4 stroke-selection page links.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -93,7 +79,7 @@ val outlinePatch = bytecodePatch(
             """)
         // R5: remove the experimental top app-bar entries. The native Insert and
         // Page Sort actions must remain owned and laid out by Samsung Notes.
-        // Discover the real handwriting toolbar after Samsung creates/updates it.
+        // Attach an independent button after Samsung creates/updates its handwriting toolbar.
         val hwToolbarProbe = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onHwToolbarReady(Ljava/lang/Object;)V"
         HwToolbarItemLayoutInit.method.addInstructions(0, hwToolbarProbe)
         HwToolbarItemListUpdate.method.addInstructions(0, hwToolbarProbe)

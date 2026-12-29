@@ -23,6 +23,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.Menu;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.DragEvent;
 import android.view.KeyEvent;
@@ -36,7 +37,6 @@ import android.os.SystemClock;
 import android.content.SharedPreferences;
 import android.util.Log;
 import android.view.View;
-import android.view.MenuItem;
 import android.widget.BaseAdapter;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -70,7 +70,6 @@ public final class NoteOutline {
     private static final int REQUEST_EXPORT = 0x6e73;
     private static final int REQUEST_IMPORT = 0x6e74;
     private static final WeakHashMap<Activity, TransferRequest> TRANSFERS = new WeakHashMap<>();
-    private static final int TOOLBAR_ID = 0x6f534e04;
     private static final String THUMBNAIL_LABEL = "SNotePlus · 笔记大纲";
     private static final WeakHashMap<Activity, WeakReference<Floating>> FLOATING = new WeakHashMap<>();
     private static final WeakHashMap<Object, Object> READY = new WeakHashMap<>();
@@ -112,20 +111,29 @@ public final class NoteOutline {
         } catch (Exception e) { Log.w(TAG, "Outline cleanup failed", e); }
     }
 
-    public static void onNativeMenu(Object fragment, Menu menu) {
-        try {
-            Activity a = (Activity) call(fragment, "getActivity");
-            if (a == null || menu == null || a.isFinishing()) return;
-            a.getWindow().getDecorView().post(() -> {
-                try {
-                    if (a.isFinishing() || a.isDestroyed()) return;
-                    Object view = field(fragment, "mComposerView");
-                    Object composer = call(view, "getPresenter");
-                    if (composer == null || call(composer, "getActivity") != a) return;
-                    installMenu(a, composer, menu);
-                } catch (Exception e) { Log.w(TAG, "Native outline menu unavailable", e); }
-            });
-        } catch (Exception e) { Log.w(TAG, "Outline menu deferred", e); }
+    // Only the extension-owned handwriting toolbar button uses these accessors.
+    static Object activeComposer(Activity activity) {
+        WeakReference<Floating> ref = FLOATING.get(activity);
+        Floating f = ref == null ? null : ref.get();
+        return f == null || f.disposed || !f.anchor.isAttachedToWindow() ? null : f.composer;
+    }
+
+    static boolean outlineOpen(Activity activity) {
+        WeakReference<Floating> ref = FLOATING.get(activity);
+        Floating f = ref == null ? null : ref.get();
+        return f != null && !f.disposed && f.session != null;
+    }
+
+    static void toggleFromToolbar(Object composer) throws Exception {
+        Floating f = floating(composer);
+        if (f.session == null) f.open(new Session(composer, null));
+        else f.requestClose();
+    }
+
+    static String[] selectionAnchor(Object composer) throws Exception {
+        Session s = new Session(composer, null);
+        int current = (Integer) call(composer, "getCurrentPageIndex");
+        return new String[] {s.key, s.pageId(s.manager(), current)};
     }
 
     public static void onPageChanged(Object composer, int page) {
@@ -178,34 +186,6 @@ public final class NoteOutline {
                     snapshot.toast("已添加手写大纲");
                 } catch (Exception e) { snapshot.error(e); }
             }).show();
-    }
-
-    private static void installMenu(Activity a, Object composer, Menu menu) {
-        MenuItem item = menu.findItem(TOOLBAR_ID);
-        if (item == null) {
-            item = menu.add(Menu.NONE, TOOLBAR_ID, 65534, "笔记大纲");
-            item.setIcon(new Glyph(a, "outline", theme(a, android.R.attr.textColorPrimary, 0xff333333)));
-            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-            item.setContentDescription("笔记大纲");
-            item.setTooltipText("笔记大纲");
-        }
-        item.setOnMenuItemClickListener(ignored -> {
-            try {
-                Floating f = floating(composer);
-                f.menuItem = ignored;
-                if (f.session == null) f.open(new Session(composer, null)); else f.requestClose();
-            } catch (Exception e) {
-                Log.w(TAG, "Native outline click failed", e);
-                Toast.makeText(a, "暂时无法打开大纲", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        });
-        WeakReference<Floating> ref = FLOATING.get(a);
-        Floating f = ref == null ? null : ref.get();
-        if (f != null && f.composer == composer) {
-            f.menuItem = item;
-            f.styleToggle();
-        }
     }
 
     private static int theme(Context context, int attribute, int fallback) {
@@ -408,8 +388,6 @@ public final class NoteOutline {
         final ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
         final View.OnAttachStateChangeListener attachListener;
         final SharedPreferences geometry;
-        MenuItem menuItem, styledMenuItem;
-        boolean styledOpened;
         Session session;
         boolean disposed;
         int preferredWidth, preferredHeight;
@@ -433,16 +411,6 @@ public final class NoteOutline {
             root.getViewTreeObserver().addOnGlobalLayoutListener(globalLayoutListener);
             anchor.addOnLayoutChangeListener(layoutListener);
             anchor.addOnAttachStateChangeListener(attachListener);
-            // The native menu hook is the primary entry. This also covers a toolbar that was
-            // already populated before the composer presenter was initialized.
-            try {
-                Object toolbar = call(activity, "getToolbarOnComposerScreen");
-                Object menu = call(toolbar, "getMenu");
-                if (menu instanceof Menu) {
-                    installMenu(activity, composer, (Menu) menu);
-                    menuItem = ((Menu) menu).findItem(TOOLBAR_ID);
-                }
-            } catch (Exception e) { Log.d(TAG, "Awaiting native menu callback"); }
             Log.i(TAG, "O04 outline controller installed");
         }
 
@@ -459,15 +427,6 @@ public final class NoteOutline {
             d.setCornerRadius(dp(radius));
             if (stroke != 0) d.setStroke(dp(1), stroke);
             return d;
-        }
-        void styleToggle() {
-            if (menuItem == null) return;
-            boolean opened = session != null;
-            if (styledMenuItem == menuItem && styledOpened == opened) return;
-            styledMenuItem = menuItem;
-            styledOpened = opened;
-            menuItem.setIcon(new Glyph(activity, opened ? "outlineOn" : "outline", opened ? accent() : primary()));
-            menuItem.setContentDescription(opened ? "关闭笔记大纲" : "打开笔记大纲");
         }
         String geometryKey() { return currentOrientation == Configuration.ORIENTATION_LANDSCAPE ? "land_" : "port_"; }
         void loadGeometry() {
@@ -569,7 +528,6 @@ public final class NoteOutline {
             next.buildPanel(this);
             session = next;
             root.addView(next.panel, new FrameLayout.LayoutParams(dp(preferredWidth), dp(preferredHeight), Gravity.TOP | Gravity.LEFT));
-            styleToggle();
             position();
             Log.i(TAG, "O04 outline opened");
         }
@@ -581,7 +539,6 @@ public final class NoteOutline {
             if (old != null) old.cancelEdit(false);
             session = null;
             if (old != null && old.panel != null) root.removeView(old.panel);
-            styleToggle();
         }
         void dispose() {
             if (disposed) return;
@@ -1315,3 +1272,4 @@ public final class NoteOutline {
         }
     }
 }
+

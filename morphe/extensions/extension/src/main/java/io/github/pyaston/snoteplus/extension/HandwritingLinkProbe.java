@@ -1,290 +1,302 @@
 package io.github.pyaston.snoteplus.extension;
 
 import android.app.Activity;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.util.Log;
-import android.view.Menu;
-import android.view.MenuItem;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.TextView;
+import android.view.ViewTreeObserver;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.PopupMenu;
 import android.widget.Toast;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.WeakHashMap;
-import java.util.Map;
 
-/**
- * O18-01 diagnostic only. Reads Samsung Notes' native lasso selection without
- * changing selection, note objects, stroke data, or stylus event dispatch.
- */
+/** R5.2: additive handwriting toolbar entry, without modifying native menu items. */
 public final class HandwritingLinkProbe {
     private static final String TAG = "SNotePlus-R5";
-    private static final Map<Object, Integer> PROBE_COUNTS = new WeakHashMap<>();
-    private static final int MENU_ID = 0x6f534e05;
-    private static final String BUILD = "O18-R4";
-
+    private static final WeakHashMap<Activity, WeakReference<Entry>> ENTRIES = new WeakHashMap<>();
     private HandwritingLinkProbe() {}
 
-    /**
-     * R5.1 diagnostic hook. Runs after Samsung's native handwriting-toolbar
-     * manager initializes or refreshes, then records the actual view hierarchy.
-     * This is deliberately read-only: it does not add, remove, or reorder views.
-     */
     public static void onHwToolbarReady(Object itemManager) {
         if (itemManager == null) return;
         try {
-            int count;
-            synchronized (PROBE_COUNTS) {
-                count = PROBE_COUNTS.getOrDefault(itemManager, 0);
-                if (count >= 2) return;
-                PROBE_COUNTS.put(itemManager, count + 1);
-            }
-            Activity activity = null;
-            try { activity = (Activity) field(itemManager, "mActivity"); }
-            catch (Throwable ignored) { }
-            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-            final Activity host = activity;
-            final int pass = count + 1;
-            host.getWindow().getDecorView().postDelayed(() -> {
-                if (host.isFinishing() || host.isDestroyed()) return;
-                try {
-                    Log.i(TAG, "R5.1 toolbar probe pass=" + pass
-                            + ", manager=" + itemManager.getClass().getName()
-                            + ", activity=" + host.getClass().getName());
-                    inspectManagerFields(itemManager, host);
-                    View decor = host.getWindow().getDecorView();
-                    int[] visited = new int[] {0};
-                    dumpViewTree(decor, 0, visited, host);
-                    Log.i(TAG, "R5.1 toolbar probe end; visited=" + visited[0]);
-                } catch (Throwable e) {
-                    Log.e(TAG, "R5.1 toolbar probe failed", e);
-                }
-            }, 450);
-        } catch (Throwable e) {
-            Log.e(TAG, "R5.1 toolbar hook failed", e);
-        }
+            Activity host = (Activity) field(itemManager, "mActivity");
+            if (host == null || host.isFinishing() || host.isDestroyed()) return;
+            View decor = host.getWindow().getDecorView();
+            decor.post(() -> attach(host, itemManager));
+        } catch (Exception e) { Log.w(TAG, "R5.2 toolbar hook failed", e); }
     }
 
-    private static void inspectManagerFields(Object manager, Activity activity) {
-        for (Class<?> type = manager.getClass(); type != null; type = type.getSuperclass()) {
-            for (Field f : type.getDeclaredFields()) {
-                try {
-                    f.setAccessible(true);
-                    Object value = f.get(manager);
-                    if (value == null) continue;
-                    if (value instanceof View) {
-                        View v = (View) value;
-                        Log.i(TAG, "managerView field=" + f.getName()
-                                + ", type=" + v.getClass().getName()
-                                + ", id=" + viewId(v, activity)
-                                + ", size=" + v.getWidth() + "x" + v.getHeight());
-                    } else if (value instanceof ViewGroup) {
-                        ViewGroup g = (ViewGroup) value;
-                        Log.i(TAG, "managerGroup field=" + f.getName()
-                                + ", type=" + g.getClass().getName()
-                                + ", children=" + g.getChildCount());
-                    } else if (value instanceof Activity) {
-                        Log.i(TAG, "managerActivity field=" + f.getName());
-                    }
-                } catch (Throwable ignored) { }
-            }
-        }
-    }
-
-    private static void dumpViewTree(View view, int depth, int[] visited, Activity activity) {
-        if (view == null || depth > 9 || visited[0] >= 220) return;
-        visited[0]++;
-        StringBuilder line = new StringBuilder("view ");
-        for (int i = 0; i < depth; i++) line.append("  ");
-        line.append(view.getClass().getName())
-            .append(" id=").append(viewId(view, activity))
-            .append(" size=").append(view.getWidth()).append("x").append(view.getHeight())
-            .append(" vis=").append(view.getVisibility())
-            .append(" desc=").append(String.valueOf(view.getContentDescription()));
-        if (view instanceof TextView) {
-            CharSequence text = ((TextView) view).getText();
-            if (text != null && text.length() > 0) line.append(" text=").append(text);
-        }
-        Log.i(TAG, line.toString());
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                dumpViewTree(group.getChildAt(i), depth + 1, visited, activity);
-                if (visited[0] >= 220) return;
-            }
-        }
-    }
-
-    private static String viewId(View view, Activity activity) {
-        int id = view.getId();
-        if (id == View.NO_ID) return "NO_ID";
-        try { return activity.getResources().getResourceEntryName(id) + "(0x" + Integer.toHexString(id) + ")"; }
-        catch (Throwable ignored) { return "0x" + Integer.toHexString(id); }
-    }
-
-    /**
-     * Fallback dispatch hook: Samsung Notes routes toolbar actions through the
-     * fragment's native options-item callback, bypassing MenuItem listeners.
-     */
-    public static boolean onNativeMenuItem(Object fragment, MenuItem item) {
-        if (item == null || item.getItemId() != MENU_ID) return false;
-        Log.i(TAG, BUILD + " native onOptionsItemSelected received O18 item");
+    private static void attach(Activity host, Object manager) {
+        if (host.isFinishing() || host.isDestroyed()) return;
         try {
-            Activity activity = (Activity) call(fragment, "getActivity");
-            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return true;
-            Toast.makeText(activity, "O18 原生点击回调已触发", Toast.LENGTH_SHORT).show();
-            Object view = field(fragment, "mComposerView");
-            Object composer = call(view, "getPresenter");
-            dumpSelection(activity, composer);
-        } catch (Throwable e) {
-            Log.e(TAG, "Native options-item dispatch failed", e);
-            try {
-                Activity activity = (Activity) call(fragment, "getActivity");
-                if (activity != null) Toast.makeText(activity, "选区读取失败，查看 O18 日志", Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) { }
+            View inner = (View) field(manager, "mContainer");
+            View bar = (View) field(manager, "mFloatingContainer");
+            View root = host.findViewById(android.R.id.content);
+            if (!(root instanceof FrameLayout) || inner == null || !(bar instanceof ViewGroup)) return;
+            WeakReference<Entry> ref = ENTRIES.get(host);
+            Entry old = ref == null ? null : ref.get();
+            if (old != null && old.inner == inner && old.bar == bar && old.root == root) return;
+            if (old != null) old.dispose();
+            Entry entry = new Entry(host, (FrameLayout) root, inner, (ViewGroup) bar);
+            ENTRIES.put(host, new WeakReference<>(entry));
+        } catch (Exception e) { Log.w(TAG, "R5.2 attach failed", e); }
+    }
+
+    private static final class Entry implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+        final Activity host;
+        final FrameLayout root;
+        final View inner;
+        final ViewGroup bar;
+        final ImageButton button;
+        final int size;
+        boolean disposed;
+        String state = "";
+        long lastPosition;
+        PopupMenu popup;
+        Entry(Activity host, FrameLayout root, View inner, ViewGroup bar) {
+            this.host = host; this.root = root; this.inner = inner; this.bar = bar;
+            size = Math.round(40 * host.getResources().getDisplayMetrics().density);
+            button = new ImageButton(host);
+            button.setContentDescription("SNotePlus");
+            button.setTooltipText("SNotePlus");
+            button.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+            button.setPadding(0, 0, 0, 0);
+            TypedValue value = new TypedValue();
+            if (host.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true)
+                    && value.resourceId != 0) button.setBackgroundResource(value.resourceId);
+            else button.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            button.setImageDrawable(new PlusGlyph(host));
+            button.setVisibility(View.INVISIBLE);
+            button.setOnClickListener(v -> showMenu());
+            root.addView(button, new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.LEFT));
+            root.addOnAttachStateChangeListener(this);
+            root.getViewTreeObserver().addOnPreDrawListener(this);
+            Log.i(TAG, "R5.2 independent toolbar entry attached");
         }
+
+        @Override public boolean onPreDraw() {
+            if (disposed) return true;
+            if (host.isDestroyed() || host.isFinishing()) { dispose(); return true; }
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastPosition < 80) return true;
+            lastPosition = now;
+            try { position(); }
+            catch (Exception e) { hide("geometry error"); Log.w(TAG, "R5.2 geometry failed", e); }
+            return true;
+        }
+
+        void hide(String reason) {
+            if (button.getVisibility() != View.INVISIBLE) button.setVisibility(View.INVISIBLE);
+            if (!reason.equals(state)) { state = reason; Log.i(TAG, "R5.2 entry hidden: " + reason); }
+        }
+
+        void position() {
+            if (NoteOutline.activeComposer(host) == null || !bar.isShown() || !inner.isShown()
+                    || !bar.isAttachedToWindow() || !inner.isAttachedToWindow()
+                    || bar.getAlpha() <= 0f || inner.getAlpha() <= 0f) {
+                hide("editor or toolbar unavailable"); return;
+            }
+            Rect outer = screenRect(bar), nativeItems = screenRect(inner), rootBounds = screenRect(root);
+            if (outer == null || nativeItems == null || rootBounds == null || !outer.intersect(rootBounds)
+                    || outer.width() <= outer.height() || outer.height() < size) {
+                hide("toolbar not horizontal or no space"); return;
+            }
+            if (!Rect.intersects(outer, nativeItems)) { hide("toolbar geometry not ready"); return; }
+            // Use only unoccupied space outside the managed item container.
+            // Account for other native siblings, not only the pen buttons.
+            ArrayList<Rect> occupied = new ArrayList<>();
+            occupied.add(nativeItems);
+            collectOccupied(bar, occupied);
+            int gap = Math.round(4 * host.getResources().getDisplayMetrics().density);
+            int y = outer.centerY() - size / 2;
+            Rect result = null;
+            for (int x = nativeItems.right + gap; x + size <= outer.right; x += Math.max(1, gap)) {
+                Rect c = new Rect(x, y, x + size, y + size);
+                if (outer.contains(c) && free(c, occupied)) { result = c; break; }
+            }
+            if (result == null) {
+                for (int x = nativeItems.left - gap - size; x >= outer.left; x -= Math.max(1, gap)) {
+                    Rect c = new Rect(x, y, x + size, y + size);
+                    if (outer.contains(c) && free(c, occupied)) { result = c; break; }
+                }
+            }
+            if (result == null) { hide("no safe free space"); return; }
+            int[] location = new int[2]; root.getLocationOnScreen(location);
+            button.setTranslationX(result.left - location[0] - button.getLeft());
+            button.setTranslationY(result.top - location[1] - button.getTop());
+            if (button.getVisibility() != View.VISIBLE) button.setVisibility(View.VISIBLE);
+            if (!"visible".equals(state)) {
+                state = "visible";
+                Log.i(TAG, "R5.2 entry visible: " + result + ", native=" + nativeItems + ", bar=" + outer);
+            }
+        }
+
+        void collectOccupied(View view, List<Rect> result) {
+            if (view == inner || !view.isShown() || view.getAlpha() <= 0f) return;
+            if (view != bar && (view.isClickable() || view.isLongClickable() || !(view instanceof ViewGroup))) {
+                Rect r = screenRect(view);
+                if (r != null) result.add(r);
+                return;
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) view;
+                for (int i = 0; i < g.getChildCount(); i++) collectOccupied(g.getChildAt(i), result);
+            }
+        }
+
+        void showMenu() {
+            Object composer = NoteOutline.activeComposer(host);
+            if (composer == null) return;
+            if (popup != null) popup.dismiss();
+            Selection snapshot = capture(composer);
+            PopupMenu menu = new PopupMenu(host, button);
+            popup = menu;
+            menu.getMenu().add(0, 1, 0, NoteOutline.outlineOpen(host) ? "关闭笔记大纲" : "打开笔记大纲");
+            menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
+                    .setEnabled(snapshot.valid);
+            menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
+            menu.setOnMenuItemClickListener(item -> {
+                try {
+                    if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
+                    if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
+                    else if (item.getItemId() == 2 && snapshot.valid) {
+                        if (!Arrays.equals(snapshot.anchor, NoteOutline.selectionAnchor(composer)))
+                            throw new IllegalStateException("Note or page changed");
+                        NoteOutline.addFromSelection(composer, snapshot.count, snapshot.page);
+                    }
+                    return true;
+                } catch (Exception e) {
+                    Log.w(TAG, "R5.2 menu action failed", e);
+                    Toast.makeText(host, "操作失败，请重新选择后重试", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+            });
+            menu.show();
+            Log.i(TAG, "R5.2 entry clicked");
+        }
+
+        void dispose() {
+            if (disposed) return;
+            disposed = true;
+            if (popup != null) popup.dismiss();
+            if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnPreDrawListener(this);
+            root.removeOnAttachStateChangeListener(this);
+            root.removeView(button);
+            WeakReference<Entry> ref = ENTRIES.get(host);
+            if (ref != null && ref.get() == this) ENTRIES.remove(host);
+        }
+        @Override public void onViewAttachedToWindow(View v) {}
+        @Override public void onViewDetachedFromWindow(View v) { dispose(); }
+    }
+
+    private static Rect screenRect(View v) {
+        Rect rect = new Rect();
+        if (!v.isShown() || !v.getLocalVisibleRect(rect)) return null;
+        int[] position = new int[2]; v.getLocationOnScreen(position);
+        rect.offset(position[0], position[1]);
+        return rect.isEmpty() ? null : rect;
+    }
+
+    private static boolean free(Rect candidate, List<Rect> occupied) {
+        for (Rect r : occupied) if (Rect.intersects(candidate, r)) return false;
         return true;
     }
 
-    public static void onNativeMenu(Object fragment, Menu menu) {
-        try {
-            if (menu == null) {
-                Log.w(TAG, "onNativeMenu called with null menu");
-                return;
-            }
-            Log.i(TAG, BUILD + " onNativeMenu reached; menuSize=" + menu.size()
-                    + ", fragment=" + (fragment == null ? "null" : fragment.getClass().getName()));
-            Activity activity = (Activity) call(fragment, "getActivity");
-            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-            MenuItem item = menu.findItem(MENU_ID);
-            if (item == null) {
-                item = menu.add(Menu.NONE, MENU_ID, 65533, "读取套索选区");
-                item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
-                item.setContentDescription("诊断三星原生套索选区");
-            }
-            item.setTitle("O18-R4 手写大纲");
-            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-            item.setIcon(android.R.drawable.ic_menu_search);
-            item.setVisible(true);
-            item.setEnabled(true);
-            Log.i(TAG, "diagnostic menu item installed; id=" + MENU_ID
-                    + ", title=" + item.getTitle() + ", order=" + item.getOrder());
-            item.setOnMenuItemClickListener(ignored -> {
-                Log.i(TAG, BUILD + " diagnostic menu item clicked");
-                Toast.makeText(activity, "O18 点击事件已触发", Toast.LENGTH_SHORT).show();
-                try {
-                    Object view = field(fragment, "mComposerView");
-                    Object composer = call(view, "getPresenter");
-                    dumpSelection(activity, composer);
-                } catch (Throwable e) {
-                    Log.e(TAG, "Cannot resolve composer from native menu", e);
-                    Toast.makeText(activity, "选区读取失败，查看 O18 日志", Toast.LENGTH_LONG).show();
-                }
-                return true;
-            });
-        } catch (Throwable e) {
-            Log.w(TAG, "Diagnostic menu unavailable", e);
+    private static final class PlusGlyph extends Drawable {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final int size;
+        PlusGlyph(Activity activity) {
+            size = Math.round(22 * activity.getResources().getDisplayMetrics().density);
+            boolean dark = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            int fallback = dark ? 0xffeeeeee : 0xff242424;
+            TypedArray a = activity.obtainStyledAttributes(new int[] {android.R.attr.textColorPrimary});
+            try { paint.setColor(a.getColor(0, fallback)); }
+            catch (Exception ignored) { paint.setColor(fallback); }
+            finally { a.recycle(); }
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.6f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
         }
+        @Override public int getIntrinsicWidth() { return size; }
+        @Override public int getIntrinsicHeight() { return size; }
+        @Override public void draw(Canvas canvas) {
+            Rect b = getBounds(); canvas.save(); canvas.translate(b.left, b.top);
+            canvas.scale(b.width()/24f, b.height()/24f);
+            canvas.drawRoundRect(3, 4, 15, 20, 2, 2, paint);
+            canvas.drawLine(6, 8, 12, 8, paint);
+            canvas.drawLine(6, 12, 10, 12, paint);
+            canvas.drawLine(6, 16, 12, 16, paint);
+            canvas.drawLine(15, 8, 21, 8, paint);
+            canvas.drawLine(18, 5, 18, 11, paint);
+            canvas.restore();
+        }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    private static void dumpSelection(Activity activity, Object composer) {
+    static final class Selection {
+        int count, page = -1;
+        boolean valid;
+        String[] anchor;
+    }
+    private static Selection capture(Object composer) {
+        Selection selection = new Selection();
         try {
-            Object objectManager = objectManager(composer);
-            Object selectedManager = call(objectManager, "getSelectedObjectManager");
-            Object selected = call(objectManager, "getSelectedObjectList");
-            if (!(selected instanceof List)) {
-                selected = call(selectedManager, "getSelectedObjectList");
-            }
-            if (!(selected instanceof List)) throw new IllegalStateException("Selected object list is not a List");
-
+            selection.anchor = NoteOutline.selectionAnchor(composer);
+            Object manager = call(composer, "getObjectManager");
+            Object selectedManager = call(manager, "getSelectedObjectManager");
+            Object selected = call(manager, "getSelectedObjectList");
+            if (!(selected instanceof List)) selected = call(selectedManager, "getSelectedObjectList");
+            if (!(selected instanceof List)) return selection;
             List<?> objects = (List<?>) selected;
-            boolean pureStroke = false;
-            try { pureStroke = Boolean.TRUE.equals(call(selectedManager, "isPureStrokeSelectedOnly")); }
-            catch (Throwable e) { Log.w(TAG, "isPureStrokeSelectedOnly unavailable", e); }
-
-            Log.i(TAG, "selection count=" + objects.size() + ", pureStroke=" + pureStroke
-                    + ", objectManager=" + objectManager.getClass().getName()
-                    + ", selectedManager=" + (selectedManager == null ? "null" : selectedManager.getClass().getName()));
-
-            int readable = 0;
-            int reportedPage = -1;
-            boolean unknownPage = false;
-            boolean mixedPage = false;
-            for (int i = 0; i < objects.size(); i++) {
-                Object object = objects.get(i);
-                if (object == null) {
-                    Log.w(TAG, "selection[" + i + "] is null");
-                    continue;
-                }
-                String page = readValue(object, "getPageIndex");
-                String rect = readValue(object, "getRect");
-                try {
-                    int p = Integer.parseInt(page);
-                    if (p < 0) unknownPage = true;
-                    else if (reportedPage >= 0 && reportedPage != p) mixedPage = true;
-                    else reportedPage = p;
-                } catch (NumberFormatException e) { unknownPage = true; }
-                String type = readValue(object, "getType");
-                String id = readValue(object, "getId");
-                Log.i(TAG, "selection[" + i + "] class=" + object.getClass().getName()
-                        + ", type=" + type + ", pageIndex=" + page + ", rect=" + rect + ", id=" + id);
-                if (!"UNAVAILABLE".equals(page) && !"UNAVAILABLE".equals(rect)) readable++;
+            selection.count = objects.size();
+            boolean pureStroke = Boolean.TRUE.equals(call(selectedManager, "isPureStrokeSelectedOnly"));
+            boolean unknownPage = false, mixedPage = false, readable = true;
+            for (Object object : objects) {
+                if (object == null) { readable = false; continue; }
+                int p = ((Number) call(object, "getPageIndex")).intValue();
+                if (call(object, "getRect") == null) readable = false;
+                if (p < 0) unknownPage = true;
+                else if (selection.page >= 0 && selection.page != p) mixedPage = true;
+                else selection.page = p;
             }
-
-            String message = objects.isEmpty() ? "没有读取到套索选区"
-                    : "选中 " + objects.size() + " 个对象；可读取边界 " + readable + " 个；纯笔迹=" + (pureStroke ? "是" : "否");
-            Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
-            try {
-                Object pages = call(objectManager, "getSelectedObjectPageList");
-                Log.i(TAG, BUILD + " selected pages=" + String.valueOf(pages));
-            } catch (Exception e) { Log.w(TAG, "Selected page list unavailable", e); }
-            if (mixedPage) {
-                Toast.makeText(activity, "请仅选择同一页的笔迹", Toast.LENGTH_LONG).show();
-            } else if (!objects.isEmpty() && pureStroke && readable == objects.size()) {
-                NoteOutline.addFromSelection(composer, objects.size(), unknownPage ? -1 : reportedPage);
-            }
-        } catch (Throwable e) {
-            Log.e(TAG, "Native lasso selection read failed", e);
-            Toast.makeText(activity, "读取失败：" + e.getClass().getSimpleName() + "，查看 O18 日志", Toast.LENGTH_LONG).show();
-        }
+            if (unknownPage) selection.page = -1;
+            selection.valid = selection.count > 0 && pureStroke && readable && !mixedPage;
+            Log.i(TAG, "R5.2 selection count=" + selection.count + ", pureStroke=" + pureStroke
+                    + ", page=" + selection.page + ", valid=" + selection.valid);
+        } catch (Exception e) { Log.w(TAG, "R5.2 selection capture failed", e); }
+        return selection;
     }
-
-    private static Object objectManager(Object composer) throws Exception {
-        try { return call(composer, "getObjectManager"); }
-        catch (NoSuchMethodException ignored) { }
-        try { return field(composer, "mObjectManager"); }
-        catch (NoSuchFieldException ignored) { }
-        try { return field(composer, "objectManager"); }
-        catch (NoSuchFieldException ignored) { }
-        throw new NoSuchFieldException("ComposerViewPresenter object manager accessor not found");
-    }
-
-    private static String readValue(Object target, String method) {
-        try {
-            Object value = call(target, method);
-            return String.valueOf(value);
-        } catch (Throwable e) {
-            return "UNAVAILABLE";
-        }
-    }
-
     private static Object field(Object object, String name) throws Exception {
-        if (object == null) throw new IllegalArgumentException("Missing object");
         for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
             try {
-                Field f = type.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(object);
+                Field f = type.getDeclaredField(name); f.setAccessible(true); return f.get(object);
             } catch (NoSuchFieldException ignored) { }
         }
         throw new NoSuchFieldException(name);
     }
-
     private static Object call(Object object, String name) throws Exception {
         if (object == null) throw new IllegalArgumentException("Missing receiver for " + name);
-        Method method = object.getClass().getMethod(name);
-        method.setAccessible(true);
-        return method.invoke(object);
+        Method method = object.getClass().getMethod(name); method.setAccessible(true); return method.invoke(object);
     }
 }
