@@ -58,10 +58,18 @@ private object OutlineFileResult : Fingerprint(
     parameters = listOf("I", "I", "Landroid/content/Intent;"),
 )
 
+private const val HW_ITEM_MANAGER = "Lcom/samsung/android/support/senl/nt/composer/main/base/view/menu/toolbar/hw/item/HwToolbarItemManager;"
+private object HwToolbarItemLayoutInit : Fingerprint(
+    definingClass = HW_ITEM_MANAGER, name = "initItemLayout", returnType = "V", parameters = emptyList(),
+)
+private object HwToolbarItemListUpdate : Fingerprint(
+    definingClass = HW_ITEM_MANAGER, name = "updateToolbarItemList", returnType = "V", parameters = emptyList(),
+)
+
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
-    name = "O01 - Custom note outline (experimental)",
-    description = "O07: portable JSON backup and restore, Markdown export, page-aware import preview and undo, plus the O04 floating outline features.",
+    name = "O01 - Custom note outline + R5 handwriting toolbar (experimental)",
+    description = "O07 outline features with R5 native handwriting-toolbar discovery; removes experimental top app-bar entries.",
     default = false,
 ) {
     compatibleWith(Compatibility(
@@ -83,22 +91,12 @@ val outlinePatch = bytecodePatch(
             :outline_file_original
             nop
             """)
-        val menu = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
-        val o18Probe = "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenu(Ljava/lang/Object;Landroid/view/Menu;)V"
-        OutlineNativeMenuCreate.method.addInstructions(0, menu + "\n" + o18Probe)
-        OutlineNativeMenuPrepare.method.addInstructions(0, menu + "\n" + o18Probe)
-        // Verified in 4.4.46.22 classes11.dex: onFragmentOptionsItemSelected(MenuItem)Z.
-        // It has three local registers and delegates to mOptionMenu.onOptionsItemSelected.
-        // Consume only the O18 item before the original dispatch.
-        OutlineNativeMenuItemSelected.method.addInstructions(0, """
-            invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onNativeMenuItem(Ljava/lang/Object;Landroid/view/MenuItem;)Z
-            move-result v0
-            if-eqz v0, :o18_native_original
-            const/4 v0, 0x1
-            return v0
-            :o18_native_original
-            nop
-            """)
+        // R5: remove the experimental top app-bar entries. The native Insert and
+        // Page Sort actions must remain owned and laid out by Samsung Notes.
+        // Discover the real handwriting toolbar after Samsung creates/updates it.
+        val hwToolbarProbe = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/HandwritingLinkProbe;->onHwToolbarReady(Ljava/lang/Object;)V"
+        HwToolbarItemLayoutInit.method.addInstructions(0, hwToolbarProbe)
+        HwToolbarItemListUpdate.method.addInstructions(0, hwToolbarProbe)
         OutlinePageChanged.method.addInstructions(0,
             "invoke-static/range {p0 .. p1}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onPageChanged(Ljava/lang/Object;I)V")
         val ready = "invoke-static/range {p0 .. p0}, Lio/github/pyaston/snoteplus/extension/NoteOutline;->onComposerReady(Ljava/lang/Object;)V"
