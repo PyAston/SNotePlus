@@ -8,6 +8,7 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.util.Log;
 import android.util.TypedValue;
@@ -171,11 +172,20 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 1, 0, NoteOutline.outlineOpen(host) ? "关闭笔记大纲" : "打开笔记大纲");
             menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
                     .setEnabled(snapshot.valid);
+            menu.getMenu().add(0, 3, 2, "R5.4 选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
                     if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
-                    if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
+                    if (item.getItemId() == 3) {
+                        new android.app.AlertDialog.Builder(host)
+                            .setTitle("R5.4 选区坐标诊断")
+                            .setMessage("对象数：" + snapshot.count + "\n所属页索引：" + snapshot.page
+                                + "\n原始边界：" + snapshot.bounds
+                                + "\n几何检查：" + (snapshot.geometryValid ? "通过" : "未通过")
+                                + "\n坐标系尚待验证，暂不创建链接。")
+                            .setPositiveButton("确定", null).show();
+                    } else if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
                     else if (item.getItemId() == 2 && snapshot.valid) {
                         if (!Arrays.equals(snapshot.anchor, NoteOutline.selectionAnchor(composer)))
                             throw new IllegalStateException("Note or page changed");
@@ -258,6 +268,8 @@ public final class HandwritingLinkProbe {
         int count, page = -1;
         boolean valid;
         String[] anchor;
+        RectF bounds;
+        boolean geometryValid;
     }
     private static Selection capture(Object composer) {
         Selection selection = new Selection();
@@ -275,13 +287,32 @@ public final class HandwritingLinkProbe {
             for (Object object : objects) {
                 if (object == null) { readable = false; continue; }
                 int p = ((Number) call(object, "getPageIndex")).intValue();
-                if (call(object, "getRect") == null) readable = false;
+                Object raw = call(object, "getRect");
+                if (!(raw instanceof RectF)) readable = false;
+                else {
+                    RectF b = new RectF((RectF) raw);
+                    if (!Float.isFinite(b.left) || !Float.isFinite(b.top)
+                            || !Float.isFinite(b.right) || !Float.isFinite(b.bottom)
+                            || b.right < b.left || b.bottom < b.top) readable = false;
+                    else if (selection.bounds == null) selection.bounds = b;
+                    else {
+                        selection.bounds.left = Math.min(selection.bounds.left, b.left);
+                        selection.bounds.top = Math.min(selection.bounds.top, b.top);
+                        selection.bounds.right = Math.max(selection.bounds.right, b.right);
+                        selection.bounds.bottom = Math.max(selection.bounds.bottom, b.bottom);
+                    }
+                }
                 if (p < 0) unknownPage = true;
                 else if (selection.page >= 0 && selection.page != p) mixedPage = true;
                 else selection.page = p;
             }
             if (unknownPage) selection.page = -1;
             selection.valid = selection.count > 0 && pureStroke && readable && !mixedPage;
+            selection.geometryValid = selection.valid && selection.page >= 0
+                    && selection.bounds != null && !selection.bounds.isEmpty();
+            Log.i(TAG, "R5.4 geometry page=" + selection.page + ", bounds=" + selection.bounds
+                    + ", unknownPage=" + unknownPage + ", mixedPage=" + mixedPage
+                    + ", geometryValid=" + selection.geometryValid);
             Log.i(TAG, "R5.2 selection count=" + selection.count + ", pureStroke=" + pureStroke
                     + ", page=" + selection.page + ", valid=" + selection.valid);
         } catch (Exception e) { Log.w(TAG, "R5.2 selection capture failed", e); }
