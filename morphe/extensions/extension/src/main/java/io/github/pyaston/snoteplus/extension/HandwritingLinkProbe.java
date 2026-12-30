@@ -466,15 +466,26 @@ public final class HandwritingLinkProbe {
     }
 
     private static void linkError(Activity host, Exception e) {
-        Log.w(TAG, "R5.9-TEST link operation failed", e);
+        Log.w(TAG, "R5.9.3 link operation failed", e);
+        StringBuilder detail = new StringBuilder();
+        java.util.IdentityHashMap<Throwable, Boolean> seen = new java.util.IdentityHashMap<>();
         Throwable cause = e;
-        while (cause instanceof java.lang.reflect.InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
-        String detail = cause.getClass().getName() + ": " + String.valueOf(cause.getMessage());
-        Log.e(TAG, "R5.9-TEST failure: " + detail, e);
+        int depth = 0;
+        while (cause != null && depth < 12 && seen.put(cause, Boolean.TRUE) == null) {
+            if (depth > 0) detail.append("\\nCaused by: ");
+            detail.append(cause.getClass().getName());
+            if (cause.getMessage() != null) detail.append(": ").append(cause.getMessage());
+            cause = cause.getCause();
+            depth++;
+        }
+        if (cause != null) detail.append("\\nCaused by: <cycle or depth limit>");
+        String report = detail.toString();
+        Log.e(TAG, "R5.9.3 failure chain:\\n" + report, e);
         new android.app.AlertDialog.Builder(host).setTitle("链接操作失败")
-            .setMessage(detail).setNeutralButton("复制错误",(d,w)->{
+            .setMessage(report)
+            .setNeutralButton("复制诊断",(d,w)->{
                 android.content.ClipboardManager cb=(android.content.ClipboardManager)host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                if(cb!=null)cb.setPrimaryClip(android.content.ClipData.newPlainText("SNotePlus",detail));
+                if(cb!=null)cb.setPrimaryClip(android.content.ClipData.newPlainText("SNotePlus diagnostic",report));
             }).setPositiveButton("关闭",null).show();
     }
 
