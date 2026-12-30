@@ -175,7 +175,8 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 4, 2, "创建手写超链接").setEnabled(snapshot.geometryValid);
             menu.getMenu().add(0, 6, 3, "打开选中笔迹的链接").setEnabled(snapshot.geometryValid);
             menu.getMenu().add(0, 5, 4, "手写超链接列表");
-            menu.getMenu().add(0, 3, 5, "选区坐标诊断");
+            menu.getMenu().add(0, 7, 5, "链接导航坐标检查");
+            menu.getMenu().add(0, 3, 6, "选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
@@ -183,6 +184,7 @@ public final class HandwritingLinkProbe {
                     if (item.getItemId() == 4) createLink(host, composer, snapshot);
                     else if (item.getItemId() == 5) showLinks(host, composer);
                     else if (item.getItemId() == 6) openSelectionLink(host, composer, snapshot);
+                    else if (item.getItemId() == 7) inspectNavigation(host, composer);
                     else if (item.getItemId() == 3) {
                         new android.app.AlertDialog.Builder(host)
                             .setTitle("R5.6 选区坐标诊断")
@@ -295,6 +297,46 @@ public final class HandwritingLinkProbe {
                     Toast.makeText(host, "手写链接已保存，可在链接列表中跳转", Toast.LENGTH_SHORT).show();
                 } catch (Exception e) { linkError(host, e); }
             }).show();
+    }
+
+    // Read-only discovery: do not install a touch listener or invoke unknown getters.
+    private static void inspectNavigation(Activity host, Object composer) throws Exception {
+        StringBuilder report = new StringBuilder();
+        Object controllers = call(composer, "getComposerControllerManager");
+        Object scroll = call(controllers, "getScrollController");
+        Object[] roots = {composer, controllers, scroll};
+        for (Object root : roots) {
+            report.append(root.getClass().getSimpleName()).append('\n');
+            java.util.TreeSet<String> names = new java.util.TreeSet<>();
+            for (Method m : root.getClass().getMethods()) {
+                String n = m.getName().toLowerCase(java.util.Locale.ROOT);
+                if (n.contains("zoom") || n.contains("contentpoint") || n.contains("contentrect")
+                        || n.contains("pageview") || n.contains("spen") || n.contains("scrollview")) {
+                    names.add(m.getName() + "/" + m.getParameterTypes().length
+                            + " : " + m.getReturnType().getSimpleName());
+                }
+            }
+            int shown = 0;
+            for (String n : names) {
+                if (shown++ >= 25) break;
+                report.append(n).append('\n');
+            }
+        }
+        Log.i(TAG, "R5.8b navigation API candidates: " + report);
+        android.widget.TextView content = new android.widget.TextView(host);
+        content.setText(report.toString());
+        content.setTextIsSelectable(true);
+        int pad = Math.round(16 * host.getResources().getDisplayMetrics().density);
+        content.setPadding(pad, pad, pad, pad);
+        android.widget.ScrollView view = new android.widget.ScrollView(host);
+        view.addView(content);
+        new android.app.AlertDialog.Builder(host).setTitle("链接导航坐标检查")
+            .setView(view).setNeutralButton("复制", (d,w) -> {
+                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("SNotePlus navigation", report.toString()));
+            }).setPositiveButton("关闭", null).show();
     }
 
     private static void openSelectionLink(Activity host, Object composer, Selection source) throws Exception {
