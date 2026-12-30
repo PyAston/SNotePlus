@@ -317,9 +317,21 @@ public final class HandwritingLinkProbe {
         }
         int target=Arrays.asList(pageIds(composer)).indexOf(link.targetPageId);
         if (target<0) throw new IllegalStateException("Target deleted");
-        call(call(composer,"getObjectManager"),"clearSelectObject");
-        Object scroll=call(call(composer,"getComposerControllerManager"),"getScrollController");
-        scroll.getClass().getMethod("goToPage",int.class).invoke(scroll,target);
+        Log.i(TAG, "R5.9-TEST hit note=" + note + ", sourcePage=" + i
+            + ", sourcePageId=" + ids[i] + ", contentPoint=" + point
+            + ", pageOffset=" + offset + ", pageSize=" + width + "x" + height
+            + ", normalized=" + u + "," + v + ", targetPage=" + target
+            + ", targetPageId=" + link.targetPageId);
+        // The confirmed navigation API belongs to SpenComposerWrapper, not ScrollController.
+        // ScrollController in this Samsung Notes build exposes pageZoom(), but no goToPage().
+        Method smooth = wrapper.getClass().getMethod("smoothScrollToPage", int.class);
+        Object moved = smooth.invoke(wrapper, target);
+        Log.i(TAG, "R5.9-TEST smoothScrollToPage(" + target + ") returned " + moved);
+        if (Boolean.FALSE.equals(moved)) {
+            Method direct = wrapper.getClass().getMethod("goToPage", int.class);
+            direct.invoke(wrapper, target);
+            Log.i(TAG, "R5.9-TEST fallback goToPage(" + target + ") invoked");
+        }
         Toast.makeText(host,link.label+" → 第 "+(target+1)+" 页",Toast.LENGTH_SHORT).show();
     }
 
@@ -454,10 +466,11 @@ public final class HandwritingLinkProbe {
     }
 
     private static void linkError(Activity host, Exception e) {
-        Log.w(TAG, "R5.7 link operation failed", e);
+        Log.w(TAG, "R5.9-TEST link operation failed", e);
         Throwable cause = e;
         while (cause instanceof java.lang.reflect.InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
-        String detail = cause.getClass().getSimpleName() + ": " + String.valueOf(cause.getMessage());
+        String detail = cause.getClass().getName() + ": " + String.valueOf(cause.getMessage());
+        Log.e(TAG, "R5.9-TEST failure: " + detail, e);
         new android.app.AlertDialog.Builder(host).setTitle("链接操作失败")
             .setMessage(detail).setNeutralButton("复制错误",(d,w)->{
                 android.content.ClipboardManager cb=(android.content.ClipboardManager)host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
