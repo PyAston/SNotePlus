@@ -172,12 +172,16 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 1, 0, NoteOutline.outlineOpen(host) ? "关闭笔记大纲" : "打开笔记大纲");
             menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
                     .setEnabled(snapshot.valid);
-            menu.getMenu().add(0, 3, 2, "R5.6 选区坐标诊断");
+            menu.getMenu().add(0, 4, 2, "创建手写超链接").setEnabled(snapshot.geometryValid);
+            menu.getMenu().add(0, 5, 3, "手写超链接列表");
+            menu.getMenu().add(0, 3, 4, "选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
                     if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
-                    if (item.getItemId() == 3) {
+                    if (item.getItemId() == 4) createLink(host, composer, snapshot);
+                    else if (item.getItemId() == 5) showLinks(host, composer);
+                    else if (item.getItemId() == 3) {
                         new android.app.AlertDialog.Builder(host)
                             .setTitle("R5.6 选区坐标诊断")
                             .setMessage("对象数：" + snapshot.count + "\n所属页索引：" + snapshot.page
@@ -218,6 +222,127 @@ public final class HandwritingLinkProbe {
         }
         @Override public void onViewAttachedToWindow(View v) {}
         @Override public void onViewDetachedFromWindow(View v) { dispose(); }
+    }
+
+    private static HandwritingLinkRepository repository(Activity host) {
+        return new HandwritingLinkRepository(host.getSharedPreferences(
+                "snoteplus_handwriting_links_v1", android.content.Context.MODE_PRIVATE));
+    }
+
+    private static String[] pageIds(Object composer) throws Exception {
+        Object pm = call(composer, "getPageManager");
+        int count = ((Number) call(pm, "getPageCountExcludedDummy")).intValue();
+        if (count <= 0) throw new IllegalStateException("No pages");
+        String[] ids = new String[count];
+        Method getter = pm.getClass().getMethod("getPageInfo", int.class);
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < count; i++) {
+            ids[i] = (String) call(getter.invoke(pm, i), "getPageId");
+            if (ids[i] == null || ids[i].isEmpty() || !seen.add(ids[i]))
+                throw new IllegalStateException("Invalid page IDs");
+        }
+        return ids;
+    }
+
+    private static void verifyNote(Activity host, Object composer, String note) throws Exception {
+        if (NoteOutline.activeComposer(host) != composer
+                || !note.equals(NoteOutline.selectionAnchor(composer)[0]))
+            throw new IllegalStateException("Note changed");
+    }
+
+    private static void createLink(Activity host, Object composer, Selection source) throws Exception {
+        if (!source.geometryValid || source.normalized == null) return;
+        String note = source.anchor[0];
+        verifyNote(host, composer, note);
+        String[] ids = pageIds(composer);
+        if (!Arrays.asList(ids).contains(source.pageId)) throw new IllegalStateException("Source deleted");
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(host);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = Math.round(24 * host.getResources().getDisplayMetrics().density);
+        layout.setPadding(pad, 0, pad, 0);
+        android.widget.EditText name = new android.widget.EditText(host);
+        name.setSingleLine(true);
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
+        name.setHint("链接名称");
+        name.setText("手写链接");
+        layout.addView(name);
+        android.widget.Spinner target = new android.widget.Spinner(host);
+        String[] labels = new String[ids.length];
+        for (int i = 0; i < ids.length; i++) labels[i] = "第 " + (i+1) + " 页";
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(host,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        target.setAdapter(adapter);
+        target.setSelection(Math.min(source.page + 1, ids.length - 1));
+        layout.addView(target);
+        new android.app.AlertDialog.Builder(host).setTitle("创建手写超链接")
+            .setMessage("来源：第 " + (source.page+1) + " 页，" + source.count + " 个笔迹。请选择目标页面。")
+            .setView(layout).setNegativeButton("取消", null)
+            .setPositiveButton("保存", (d, w) -> {
+                try {
+                    verifyNote(host, composer, note);
+                    String dest = ids[target.getSelectedItemPosition()];
+                    List<String> current = Arrays.asList(pageIds(composer));
+                    if (!current.contains(source.pageId) || !current.contains(dest))
+                        throw new IllegalStateException("Page deleted");
+                    RectF b = source.normalized;
+                    HandwritingLink link = HandwritingLink.create(name.getText().toString(), source.pageId,
+                        b.left, b.top, b.right, b.bottom, dest, 0f, 0f);
+                    HandwritingLinkRepository store = repository(host);
+                    store.save(note, store.load(note).upsert(link));
+                    Toast.makeText(host, "手写链接已保存，可在链接列表中跳转", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) { linkError(host, e); }
+            }).show();
+    }
+
+    private static void showLinks(Activity host, Object composer) throws Exception {
+        String note = NoteOutline.selectionAnchor(composer)[0];
+        verifyNote(host, composer, note);
+        HandwritingLinkIndex index = repository(host).load(note);
+        List<String> ids = Arrays.asList(pageIds(composer));
+        String[] labels = new String[index.size()];
+        for (int i = 0; i < labels.length; i++) {
+            HandwritingLink l = index.get(i);
+            int src = ids.indexOf(l.sourcePageId), dst = ids.indexOf(l.targetPageId);
+            labels[i] = l.label + "  ·  " + (src < 0 ? "来源已删除" : "第 " + (src+1) + " 页")
+                + " → " + (dst < 0 ? "目标已删除" : "第 " + (dst+1) + " 页");
+        }
+        android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(host)
+            .setTitle("手写超链接列表").setNegativeButton("关闭", null);
+        if (labels.length == 0) dialog.setMessage("尚未创建手写链接");
+        else dialog.setItems(labels, (d, which) -> {
+            HandwritingLink link = index.get(which);
+            new android.app.AlertDialog.Builder(host).setTitle(labels[which])
+                .setItems(new String[]{"跳转到目标页面", "删除链接"}, (a, action) -> {
+                    try {
+                        verifyNote(host, composer, note);
+                        if (action == 0) {
+                            int page = Arrays.asList(pageIds(composer)).indexOf(link.targetPageId);
+                            if (page < 0) throw new IllegalStateException("Target deleted");
+                            call(call(composer, "getObjectManager"), "clearSelectObject");
+                            Object scroll = call(call(composer, "getComposerControllerManager"), "getScrollController");
+                            scroll.getClass().getMethod("goToPage", int.class).invoke(scroll, page);
+                        } else {
+                            new android.app.AlertDialog.Builder(host).setTitle("删除此链接？")
+                                .setMessage("不会删除原始手写笔迹。").setNegativeButton("取消", null)
+                                .setPositiveButton("删除", (x,y) -> {
+                                    try {
+                                        verifyNote(host, composer, note);
+                                        HandwritingLinkRepository store = repository(host);
+                                        store.save(note, store.load(note).remove(link.id));
+                                        Toast.makeText(host, "链接已删除", Toast.LENGTH_SHORT).show();
+                                    } catch (Exception e) { linkError(host,e); }
+                                }).show();
+                        }
+                    } catch (Exception e) { linkError(host,e); }
+                }).show();
+        });
+        dialog.show();
+    }
+
+    private static void linkError(Activity host, Exception e) {
+        Log.w(TAG, "R5.7 link operation failed", e);
+        Toast.makeText(host, "链接操作失败，请确认笔记及页面仍存在", Toast.LENGTH_LONG).show();
     }
 
     private static Rect screenRect(View v) {
