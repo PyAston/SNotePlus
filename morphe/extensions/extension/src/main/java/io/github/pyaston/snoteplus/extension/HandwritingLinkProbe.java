@@ -301,6 +301,7 @@ public final class HandwritingLinkProbe {
 
     // Read-only discovery: do not install a touch listener or invoke unknown getters.
     private static Object navigationField(Object root, String name) {
+        if (root == null) return null;
         for (Class<?> c = root.getClass(); c != null; c = c.getSuperclass()) {
             try {
                 java.lang.reflect.Field f = c.getDeclaredField(name);
@@ -314,48 +315,35 @@ public final class HandwritingLinkProbe {
 
     private static void inspectNavigation(Activity host, Object composer) throws Exception {
         StringBuilder report = new StringBuilder();
-        Object controllers = call(composer, "getComposerControllerManager");
-        Object scroll = call(controllers, "getScrollController");
         Object composerView = navigationField(composer, "mView");
+        Object wrapper = navigationField(composerView, "mView");
+        Object zoom = call(wrapper, "getNoteZoomScroller");
+        Object manager = navigationField(composerView, "mScrollZoomManager");
+        Object helper = navigationField(manager, "mSpenWNoteHelper");
         Object document = navigationField(composer, "mSpenWNote");
-        Object controller = navigationField(composer, "mControllerManager");
-        java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
-        java.util.ArrayDeque<Integer> depths = new java.util.ArrayDeque<>();
-        for (Object root : new Object[]{composerView, document, controller}) {
-            if (root != null) { queue.add(root); depths.add(0); }
-        }
-        java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
-        while (!queue.isEmpty() && seen.size() < 35 && report.length() < 18000) {
-            Object root = queue.remove();
-            int depth = depths.remove();
-            if (seen.put(root, Boolean.TRUE) != null) continue;
+        for (Object root : new Object[]{wrapper, zoom, helper, document}) {
+            if (root == null) continue;
             report.append("\n").append(root.getClass().getName()).append('\n');
+            java.util.TreeSet<String> methods = new java.util.TreeSet<>();
             for (Method m : root.getClass().getMethods()) {
                 String n = m.getName().toLowerCase(java.util.Locale.ROOT);
-                if (n.contains("zoom") || n.contains("contentpoint") || n.contains("contentrect")
-                        || n.contains("pageview") || n.contains("spenview") || n.contains("scrollview")
-                        || n.contains("pageindex") || n.contains("pan"))
-                    report.append(m.getName()).append("/").append(m.getParameterTypes().length)
-                        .append(" : ").append(m.getReturnType().getSimpleName()).append('\n');
+                if (n.startsWith("access$") || !(n.contains("content") || n.contains("page")
+                        || n.contains("zoom") || n.contains("pan"))) continue;
+                methods.add(m.toString());
             }
-            for (Class<?> cls = root.getClass(); cls != null && cls.getName().startsWith("com.samsung."); cls = cls.getSuperclass()) {
-                for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
-                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
-                    String key = (f.getName() + " " + f.getType().getName()).toLowerCase(java.util.Locale.ROOT);
-                    if (!(key.contains("view") || key.contains("scroll") || key.contains("zoom")
-                            || key.contains("spen") || key.contains("canvas") || key.contains("page"))) continue;
-                    try {
-                        f.setAccessible(true);
-                        Object value = f.get(root);
-                        if (value == null) continue;
-                        report.append(f.getName()).append(" = ").append(value.getClass().getName()).append('\n');
-                        if (depth < 3 && value.getClass().getName().startsWith("com.samsung.")
-                                && queue.size() < 60 && !seen.containsKey(value)) {
-                            queue.add(value); depths.add(depth+1);
-                        }
-                    } catch (Exception ignored) {}
+            for (String m : methods) report.append(m).append('\n');
+        }
+        if (wrapper instanceof View) {
+            View v = (View) wrapper;
+            report.append("\nWrapper size: ").append(v.getWidth()).append(" x ").append(v.getHeight());
+            try {
+                Method convert = zoom.getClass().getMethod("convertViewPointIntoContentPoint", android.graphics.PointF.class);
+                convert.setAccessible(true);
+                for (float fraction : new float[]{0.25f, 0.5f, 0.75f}) {
+                    android.graphics.PointF point = new android.graphics.PointF(v.getWidth()*0.5f, v.getHeight()*fraction);
+                    report.append("\nView ").append(point).append(" -> ").append(convert.invoke(zoom, point));
                 }
-            }
+            } catch (Exception e) { report.append("\nConversion failed: ").append(e); }
         }
         Log.i(TAG, "R5.8b navigation API candidates: " + report);
         android.widget.TextView content = new android.widget.TextView(host);
