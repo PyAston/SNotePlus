@@ -316,12 +316,12 @@ public final class HandwritingLinkProbe {
         StringBuilder report = new StringBuilder();
         Object controllers = call(composer, "getComposerControllerManager");
         Object scroll = call(controllers, "getScrollController");
-        Object view = navigationField(composer, "mView");
+        Object composerView = navigationField(composer, "mView");
         Object document = navigationField(composer, "mSpenWNote");
         Object controller = navigationField(composer, "mControllerManager");
         java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
         java.util.ArrayDeque<Integer> depths = new java.util.ArrayDeque<>();
-        for (Object root : new Object[]{view, document, controller}) {
+        for (Object root : new Object[]{composerView, document, controller}) {
             if (root != null) { queue.add(root); depths.add(0); }
         }
         java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
