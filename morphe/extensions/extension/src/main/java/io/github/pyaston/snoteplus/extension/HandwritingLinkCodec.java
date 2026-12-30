@@ -49,7 +49,8 @@ final class HandwritingLinkCodec {
             if (line.length() > MAX_LINE_CHARS || links.size() >= HandwritingLinkIndex.MAX_LINKS)
                 throw new IllegalArgumentException("Invalid link record count or size");
             String[] c = line.split(",", -1);
-            if (c.length != 10) throw new IllegalArgumentException("Invalid link record");
+            if (c.length != 10) throw new IllegalArgumentException(
+                "Invalid link record at line " + (i + 1) + ": expected 10 fields, found " + c.length);
             links.add(new HandwritingLink(
                 untext(c[0]), untext(c[1]), untext(c[2]),
                 number(c[3]), number(c[4]), number(c[5]), number(c[6]),
