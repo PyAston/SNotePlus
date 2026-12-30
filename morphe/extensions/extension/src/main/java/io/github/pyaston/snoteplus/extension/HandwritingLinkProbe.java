@@ -101,7 +101,7 @@ public final class HandwritingLinkProbe {
             if (now - lastPosition < 80) return true;
             lastPosition = now;
             try {
-                if (navigationOverlay != null && (NoteOutline.activeComposer(host) != navigationComposer || !host.hasWindowFocus() || !bar.isShown())) stopNavigation();
+                if (navigationOverlay != null && (NoteOutline.activeComposer(host) != navigationComposer || !bar.isShown())) stopNavigation();
                 position();
             }
             catch (Exception e) { hide("geometry error"); Log.w(TAG, "R5.2 geometry failed", e); }
@@ -178,33 +178,16 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
                     .setEnabled(snapshot.valid);
             menu.getMenu().add(0, 4, 2, "创建手写超链接").setEnabled(snapshot.geometryValid);
-            menu.getMenu().add(0, 6, 3, "打开选中笔迹的链接").setEnabled(snapshot.geometryValid);
-            menu.getMenu().add(0, 5, 4, "手写超链接列表");
-            menu.getMenu().add(0, 8, 5, "点击手写链接（单次导航）");
-            menu.getMenu().add(0, 7, 6, "链接导航坐标检查");
-            menu.getMenu().add(0, 3, 6, "选区坐标诊断");
+            menu.getMenu().add(0, 8, 3, "点击手写链接");
+            menu.getMenu().add(0, 5, 4, "管理手写链接");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
                     if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
                     if (item.getItemId() == 4) createLink(host, composer, snapshot);
                     else if (item.getItemId() == 5) showLinks(host, composer);
-                    else if (item.getItemId() == 6) openSelectionLink(host, composer, snapshot);
                     else if (item.getItemId() == 8) startNavigation(composer);
-                    else if (item.getItemId() == 7) inspectNavigation(host, composer);
-                    else if (item.getItemId() == 3) {
-                        new android.app.AlertDialog.Builder(host)
-                            .setTitle("R5.6 选区坐标诊断")
-                            .setMessage("对象数：" + snapshot.count + "\n所属页索引：" + snapshot.page
-                                + "\n页面依据：" + snapshot.pageEvidence
-                                + "\n原生页面关联：" + snapshot.association
-                                + "\n页面尺寸：" + snapshot.width + " × " + snapshot.height
-                                + "\n归一化边界：" + snapshot.normalized
-                                + "\n原始边界：" + snapshot.bounds
-                                + "\n几何检查：" + (snapshot.geometryValid ? "通过" : "未通过")
-                                + "\n归一化诊断，暂不创建链接。")
-                            .setPositiveButton("确定", null).show();
-                    } else if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
+                    else if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
                     else if (item.getItemId() == 2 && snapshot.valid) {
                         if (!Arrays.equals(snapshot.anchor, NoteOutline.selectionAnchor(composer)))
                             throw new IllegalStateException("Note or page changed");
@@ -318,7 +301,8 @@ public final class HandwritingLinkProbe {
         String[] ids = pageIds(composer);
         if (i < 0 || i >= ids.length) return;
         Object page = doc.getClass().getMethod("getPage",int.class).invoke(doc,i);
-        if (!ids[i].equals(call(page,"getId"))) throw new IllegalStateException("Page identity mismatch");
+        String actualId = (String) call(page,"getId");
+        if (!ids[i].equals(actualId)) throw new IllegalStateException("Page identity mismatch: SDK index "+i);
         android.graphics.Point offset = (android.graphics.Point) call(page,"getOffset");
         float width = ((Number)call(page,"getWidth")).floatValue();
         float height = ((Number)call(page,"getHeight")).floatValue();
@@ -410,7 +394,7 @@ public final class HandwritingLinkProbe {
             }).show();
     }
 
-    // Read-only discovery: do not install a touch listener or invoke unknown getters.
+    // Resolve the confirmed native composer fields.
     private static Object navigationField(Object root, String name) {
         if (root == null) return null;
         for (Class<?> c = root.getClass(); c != null; c = c.getSuperclass()) {
@@ -422,98 +406,6 @@ public final class HandwritingLinkProbe {
             } catch (Exception e) { return null; }
         }
         return null;
-    }
-
-    private static void inspectNavigation(Activity host, Object composer) throws Exception {
-        StringBuilder report = new StringBuilder();
-        Object composerView = navigationField(composer, "mView");
-        Object wrapper = navigationField(composerView, "mView");
-        Object zoom = call(wrapper, "getNoteZoomScroller");
-        Object manager = navigationField(composerView, "mScrollZoomManager");
-        Object helper = navigationField(manager, "mSpenWNoteHelper");
-        Object document = navigationField(composer, "mSpenWNote");
-        Object layouter = call(wrapper, "getNotePageLayouter");
-        Object page = document.getClass().getMethod("getPage", int.class).invoke(document, 0);
-        for (Object root : new Object[]{layouter, page}) {
-            if (root == null) continue;
-            report.append("\n").append(root.getClass().getName()).append('\n');
-            java.util.TreeSet<String> methods = new java.util.TreeSet<>();
-            for (Method m : root.getClass().getMethods()) {
-                String n = m.getName().toLowerCase(java.util.Locale.ROOT);
-                if (n.startsWith("access$") || !(n.contains("rect") || n.contains("point")
-                        || n.contains("page") || n.contains("position") || n.contains("offset")
-                        || n.contains("width") || n.contains("height") || n.contains("bound"))) continue;
-                methods.add(m.toString());
-            }
-            for (String m : methods) report.append(m).append('\n');
-        }
-        if (wrapper instanceof View) {
-            View v = (View) wrapper;
-            Method convert = zoom.getClass().getMethod("convertViewPointIntoContentPoint", android.graphics.PointF.class);
-            Method pageAt = helper.getClass().getMethod("getPageIndexByXY", float.class, float.class);
-            convert.setAccessible(true);
-            pageAt.setAccessible(true);
-            for (float fraction : new float[]{0.25f, 0.5f, 0.75f}) {
-                android.graphics.PointF point = new android.graphics.PointF(v.getWidth()*0.5f, v.getHeight()*fraction);
-                android.graphics.PointF contentPoint = (android.graphics.PointF) convert.invoke(zoom, point);
-                int index = ((Number) pageAt.invoke(helper, contentPoint.x, contentPoint.y)).intValue();
-                report.append("\nView ").append(point).append(" -> ").append(contentPoint)
-                    .append(" -> page index ").append(index);
-            }
-        }
-        Log.i(TAG, "R5.8b navigation API candidates: " + report);
-        android.widget.TextView content = new android.widget.TextView(host);
-        content.setText(report.toString());
-        content.setTextIsSelectable(true);
-        int pad = Math.round(16 * host.getResources().getDisplayMetrics().density);
-        content.setPadding(pad, pad, pad, pad);
-        android.widget.ScrollView view = new android.widget.ScrollView(host);
-        view.addView(content);
-        new android.app.AlertDialog.Builder(host).setTitle("链接导航坐标检查")
-            .setView(view).setNeutralButton("复制", (d,w) -> {
-                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                    host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                if (clipboard != null) clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText("SNotePlus navigation", report.toString()));
-            }).setPositiveButton("关闭", null).show();
-    }
-
-    private static void openSelectionLink(Activity host, Object composer, Selection source) throws Exception {
-        if (!source.geometryValid || source.normalized == null) return;
-        String note = source.anchor[0];
-        verifyNote(host, composer, note);
-        RectF b = source.normalized;
-        HandwritingLinkIndex index = repository(host).load(note);
-        java.util.ArrayList<HandwritingLink> matches = new java.util.ArrayList<>();
-        for (HandwritingLink link : index.all()) {
-            if (link.sourcePageId.equals(source.pageId)
-                    && Math.min(b.right, link.right) > Math.max(b.left, link.left)
-                    && Math.min(b.bottom, link.bottom) > Math.max(b.top, link.top))
-                matches.add(link);
-        }
-        if (matches.isEmpty()) {
-            Toast.makeText(host, "选区没有关联链接", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        List<String> ids = Arrays.asList(pageIds(composer));
-        String[] labels = new String[matches.size()];
-        for (int i = 0; i < labels.length; i++) {
-            HandwritingLink link = matches.get(i);
-            int dst = ids.indexOf(link.targetPageId);
-            labels[i] = link.label + " → " + (dst < 0 ? "目标已删除" : "第 " + (dst+1) + " 页");
-        }
-        new android.app.AlertDialog.Builder(host).setTitle("打开单向链接")
-            .setItems(labels, (d, which) -> {
-                try {
-                    verifyNote(host, composer, note);
-                    HandwritingLink link = matches.get(which);
-                    int page = Arrays.asList(pageIds(composer)).indexOf(link.targetPageId);
-                    if (page < 0) throw new IllegalStateException("Target deleted");
-                    call(call(composer, "getObjectManager"), "clearSelectObject");
-                    Object scroll = call(call(composer, "getComposerControllerManager"), "getScrollController");
-                    scroll.getClass().getMethod("goToPage", int.class).invoke(scroll, page);
-                } catch (Exception e) { linkError(host, e); }
-            }).setNegativeButton("取消", null).show();
     }
 
     private static void showLinks(Activity host, Object composer) throws Exception {
@@ -563,7 +455,14 @@ public final class HandwritingLinkProbe {
 
     private static void linkError(Activity host, Exception e) {
         Log.w(TAG, "R5.7 link operation failed", e);
-        Toast.makeText(host, "链接操作失败，请确认笔记及页面仍存在", Toast.LENGTH_LONG).show();
+        Throwable cause = e;
+        while (cause instanceof java.lang.reflect.InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
+        String detail = cause.getClass().getSimpleName() + ": " + String.valueOf(cause.getMessage());
+        new android.app.AlertDialog.Builder(host).setTitle("链接操作失败")
+            .setMessage(detail).setNeutralButton("复制错误",(d,w)->{
+                android.content.ClipboardManager cb=(android.content.ClipboardManager)host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                if(cb!=null)cb.setPrimaryClip(android.content.ClipData.newPlainText("SNotePlus",detail));
+            }).setPositiveButton("关闭",null).show();
     }
 
     private static Rect screenRect(View v) {

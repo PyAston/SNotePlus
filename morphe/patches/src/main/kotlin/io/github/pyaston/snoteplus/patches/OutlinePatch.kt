@@ -54,8 +54,8 @@ private object HwToolbarItemListUpdate : Fingerprint(
 
 @Suppress("unused")
 val outlinePatch = bytecodePatch(
-    name = "O01 - Custom note outline + R5.2 handwriting toolbar (experimental)",
-    description = "R5.2: one extension-owned handwriting toolbar entry, preserves native top actions. O07 outline and R4 stroke-selection page links.",
+    name = "SNotePlus - Note outline and handwriting links",
+    description = "Custom outline, import/export and experimental handwriting link navigation via a single toolbar entry.",
     default = false,
 ) {
     compatibleWith(Compatibility(

@@ -16,7 +16,7 @@ private object CoverPreviewInit : Fingerprint(
 
 @Suppress("unused")
 val coverExportPatch = bytecodePatch(
-    name = "C01 - Export saved cover (experimental)",
+    name = "SNotePlus - Export note cover",
     description = "Long-press the cover picture in the note style editor to export the saved cover as PNG.",
     default = false,
 ) {
