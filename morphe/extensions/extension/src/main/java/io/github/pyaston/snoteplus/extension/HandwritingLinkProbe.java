@@ -173,14 +173,16 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
                     .setEnabled(snapshot.valid);
             menu.getMenu().add(0, 4, 2, "创建手写超链接").setEnabled(snapshot.geometryValid);
-            menu.getMenu().add(0, 5, 3, "手写超链接列表");
-            menu.getMenu().add(0, 3, 4, "选区坐标诊断");
+            menu.getMenu().add(0, 6, 3, "打开选中笔迹的链接").setEnabled(snapshot.geometryValid);
+            menu.getMenu().add(0, 5, 4, "手写超链接列表");
+            menu.getMenu().add(0, 3, 5, "选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
                     if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
                     if (item.getItemId() == 4) createLink(host, composer, snapshot);
                     else if (item.getItemId() == 5) showLinks(host, composer);
+                    else if (item.getItemId() == 6) openSelectionLink(host, composer, snapshot);
                     else if (item.getItemId() == 3) {
                         new android.app.AlertDialog.Builder(host)
                             .setTitle("R5.6 选区坐标诊断")
@@ -295,6 +297,44 @@ public final class HandwritingLinkProbe {
             }).show();
     }
 
+    private static void openSelectionLink(Activity host, Object composer, Selection source) throws Exception {
+        if (!source.geometryValid || source.normalized == null) return;
+        String note = source.anchor[0];
+        verifyNote(host, composer, note);
+        RectF b = source.normalized;
+        HandwritingLinkIndex index = repository(host).load(note);
+        java.util.ArrayList<HandwritingLink> matches = new java.util.ArrayList<>();
+        for (HandwritingLink link : index.all()) {
+            if (link.sourcePageId.equals(source.pageId)
+                    && Math.min(b.right, link.right) > Math.max(b.left, link.left)
+                    && Math.min(b.bottom, link.bottom) > Math.max(b.top, link.top))
+                matches.add(link);
+        }
+        if (matches.isEmpty()) {
+            Toast.makeText(host, "选区没有关联链接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<String> ids = Arrays.asList(pageIds(composer));
+        String[] labels = new String[matches.size()];
+        for (int i = 0; i < labels.length; i++) {
+            HandwritingLink link = matches.get(i);
+            int dst = ids.indexOf(link.targetPageId);
+            labels[i] = link.label + " → " + (dst < 0 ? "目标已删除" : "第 " + (dst+1) + " 页");
+        }
+        new android.app.AlertDialog.Builder(host).setTitle("打开单向链接")
+            .setItems(labels, (d, which) -> {
+                try {
+                    verifyNote(host, composer, note);
+                    HandwritingLink link = matches.get(which);
+                    int page = Arrays.asList(pageIds(composer)).indexOf(link.targetPageId);
+                    if (page < 0) throw new IllegalStateException("Target deleted");
+                    call(call(composer, "getObjectManager"), "clearSelectObject");
+                    Object scroll = call(call(composer, "getComposerControllerManager"), "getScrollController");
+                    scroll.getClass().getMethod("goToPage", int.class).invoke(scroll, page);
+                } catch (Exception e) { linkError(host, e); }
+            }).setNegativeButton("取消", null).show();
+    }
+
     private static void showLinks(Activity host, Object composer) throws Exception {
         String note = NoteOutline.selectionAnchor(composer)[0];
         verifyNote(host, composer, note);
@@ -304,7 +344,7 @@ public final class HandwritingLinkProbe {
         for (int i = 0; i < labels.length; i++) {
             HandwritingLink l = index.get(i);
             int src = ids.indexOf(l.sourcePageId), dst = ids.indexOf(l.targetPageId);
-            labels[i] = l.label + "\n来源：" + (src < 0 ? "页面已删除" : "第 " + (src+1) + " 页")
+            labels[i] = l.label + "（单向）\n来源：" + (src < 0 ? "页面已删除" : "第 " + (src+1) + " 页")
                 + "  目标：" + (dst < 0 ? "页面已删除" : "第 " + (dst+1) + " 页");
         }
         android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(host)
