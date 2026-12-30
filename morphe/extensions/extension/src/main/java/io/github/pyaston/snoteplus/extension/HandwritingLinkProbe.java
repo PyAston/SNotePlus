@@ -321,29 +321,34 @@ public final class HandwritingLinkProbe {
         Object manager = navigationField(composerView, "mScrollZoomManager");
         Object helper = navigationField(manager, "mSpenWNoteHelper");
         Object document = navigationField(composer, "mSpenWNote");
-        for (Object root : new Object[]{wrapper, zoom, helper, document}) {
+        Object layouter = call(wrapper, "getNotePageLayouter");
+        Object page = document.getClass().getMethod("getPage", int.class).invoke(document, 0);
+        for (Object root : new Object[]{layouter, page}) {
             if (root == null) continue;
             report.append("\n").append(root.getClass().getName()).append('\n');
             java.util.TreeSet<String> methods = new java.util.TreeSet<>();
             for (Method m : root.getClass().getMethods()) {
                 String n = m.getName().toLowerCase(java.util.Locale.ROOT);
-                if (n.startsWith("access$") || !(n.contains("content") || n.contains("page")
-                        || n.contains("zoom") || n.contains("pan"))) continue;
+                if (n.startsWith("access$") || !(n.contains("rect") || n.contains("point")
+                        || n.contains("page") || n.contains("position") || n.contains("offset")
+                        || n.contains("width") || n.contains("height") || n.contains("bound"))) continue;
                 methods.add(m.toString());
             }
             for (String m : methods) report.append(m).append('\n');
         }
         if (wrapper instanceof View) {
             View v = (View) wrapper;
-            report.append("\nWrapper size: ").append(v.getWidth()).append(" x ").append(v.getHeight());
-            try {
-                Method convert = zoom.getClass().getMethod("convertViewPointIntoContentPoint", android.graphics.PointF.class);
-                convert.setAccessible(true);
-                for (float fraction : new float[]{0.25f, 0.5f, 0.75f}) {
-                    android.graphics.PointF point = new android.graphics.PointF(v.getWidth()*0.5f, v.getHeight()*fraction);
-                    report.append("\nView ").append(point).append(" -> ").append(convert.invoke(zoom, point));
-                }
-            } catch (Exception e) { report.append("\nConversion failed: ").append(e); }
+            Method convert = zoom.getClass().getMethod("convertViewPointIntoContentPoint", android.graphics.PointF.class);
+            Method pageAt = helper.getClass().getMethod("getPageIndexByXY", float.class, float.class);
+            convert.setAccessible(true);
+            pageAt.setAccessible(true);
+            for (float fraction : new float[]{0.25f, 0.5f, 0.75f}) {
+                android.graphics.PointF point = new android.graphics.PointF(v.getWidth()*0.5f, v.getHeight()*fraction);
+                android.graphics.PointF contentPoint = (android.graphics.PointF) convert.invoke(zoom, point);
+                int index = ((Number) pageAt.invoke(helper, contentPoint.x, contentPoint.y)).intValue();
+                report.append("\nView ").append(point).append(" -> ").append(contentPoint)
+                    .append(" -> page index ").append(index);
+            }
         }
         Log.i(TAG, "R5.8b navigation API candidates: " + report);
         android.widget.TextView content = new android.widget.TextView(host);
