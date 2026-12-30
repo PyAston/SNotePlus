@@ -300,33 +300,60 @@ public final class HandwritingLinkProbe {
     }
 
     // Read-only discovery: do not install a touch listener or invoke unknown getters.
+    private static Object navigationField(Object root, String name) {
+        for (Class<?> c = root.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(root);
+            } catch (NoSuchFieldException ignored) {
+            } catch (Exception e) { return null; }
+        }
+        return null;
+    }
+
     private static void inspectNavigation(Activity host, Object composer) throws Exception {
         StringBuilder report = new StringBuilder();
         Object controllers = call(composer, "getComposerControllerManager");
         Object scroll = call(controllers, "getScrollController");
-        Object[] roots = {composer, controllers, scroll};
-        for (Object root : roots) {
-            for (Class<?> cls = root.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
-                report.append("\n").append(cls.getSimpleName()).append('\n');
+        Object view = navigationField(composer, "mView");
+        Object document = navigationField(composer, "mSpenWNote");
+        Object controller = navigationField(composer, "mControllerManager");
+        java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Integer> depths = new java.util.ArrayDeque<>();
+        for (Object root : new Object[]{view, document, controller}) {
+            if (root != null) { queue.add(root); depths.add(0); }
+        }
+        java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
+        while (!queue.isEmpty() && seen.size() < 35 && report.length() < 18000) {
+            Object root = queue.remove();
+            int depth = depths.remove();
+            if (seen.put(root, Boolean.TRUE) != null) continue;
+            report.append("\n").append(root.getClass().getName()).append('\n');
+            for (Method m : root.getClass().getMethods()) {
+                String n = m.getName().toLowerCase(java.util.Locale.ROOT);
+                if (n.contains("zoom") || n.contains("contentpoint") || n.contains("contentrect")
+                        || n.contains("pageview") || n.contains("spenview") || n.contains("scrollview")
+                        || n.contains("pageindex") || n.contains("pan"))
+                    report.append(m.getName()).append("/").append(m.getParameterTypes().length)
+                        .append(" : ").append(m.getReturnType().getSimpleName()).append('\n');
+            }
+            for (Class<?> cls = root.getClass(); cls != null && cls.getName().startsWith("com.samsung."); cls = cls.getSuperclass()) {
                 for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
-                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
                     String key = (f.getName() + " " + f.getType().getName()).toLowerCase(java.util.Locale.ROOT);
                     if (!(key.contains("view") || key.contains("scroll") || key.contains("zoom")
-                            || key.contains("spen") || key.contains("composer") || key.contains("page"))) continue;
-                    report.append(f.getName()).append(" : ").append(f.getType().getSimpleName());
+                            || key.contains("spen") || key.contains("canvas") || key.contains("page"))) continue;
                     try {
                         f.setAccessible(true);
                         Object value = f.get(root);
-                        if (value != null) report.append(" = ").append(value.getClass().getName());
-                    } catch (Exception ignored) { report.append(" [unavailable]"); }
-                    report.append('\n');
-                }
-                for (Method m : cls.getDeclaredMethods()) {
-                    String n = m.getName().toLowerCase(java.util.Locale.ROOT);
-                    if (n.contains("contentpoint") || n.contains("contentrect") || n.contains("zoomscroller")
-                            || n.contains("pageview") || n.contains("spenview"))
-                        report.append(m.getName()).append("/").append(m.getParameterTypes().length)
-                            .append(" : ").append(m.getReturnType().getSimpleName()).append('\n');
+                        if (value == null) continue;
+                        report.append(f.getName()).append(" = ").append(value.getClass().getName()).append('\n');
+                        if (depth < 3 && value.getClass().getName().startsWith("com.samsung.")
+                                && queue.size() < 60 && !seen.containsKey(value)) {
+                            queue.add(value); depths.add(depth+1);
+                        }
+                    } catch (Exception ignored) {}
                 }
             }
         }
