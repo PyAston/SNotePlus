@@ -71,6 +71,8 @@ public final class HandwritingLinkProbe {
         String state = "";
         long lastPosition;
         PopupMenu popup;
+        View navigationOverlay;
+        Object navigationComposer;
         Entry(Activity host, FrameLayout root, View inner, ViewGroup bar) {
             this.host = host; this.root = root; this.inner = inner; this.bar = bar;
             size = Math.round(40 * host.getResources().getDisplayMetrics().density);
@@ -98,7 +100,10 @@ public final class HandwritingLinkProbe {
             long now = android.os.SystemClock.uptimeMillis();
             if (now - lastPosition < 80) return true;
             lastPosition = now;
-            try { position(); }
+            try {
+                if (navigationOverlay != null && (NoteOutline.activeComposer(host) != navigationComposer || !host.hasWindowFocus() || !bar.isShown())) stopNavigation();
+                position();
+            }
             catch (Exception e) { hide("geometry error"); Log.w(TAG, "R5.2 geometry failed", e); }
             return true;
         }
@@ -175,7 +180,8 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 4, 2, "创建手写超链接").setEnabled(snapshot.geometryValid);
             menu.getMenu().add(0, 6, 3, "打开选中笔迹的链接").setEnabled(snapshot.geometryValid);
             menu.getMenu().add(0, 5, 4, "手写超链接列表");
-            menu.getMenu().add(0, 7, 5, "链接导航坐标检查");
+            menu.getMenu().add(0, 8, 5, "点击手写链接（单次导航）");
+            menu.getMenu().add(0, 7, 6, "链接导航坐标检查");
             menu.getMenu().add(0, 3, 6, "选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
@@ -184,6 +190,7 @@ public final class HandwritingLinkProbe {
                     if (item.getItemId() == 4) createLink(host, composer, snapshot);
                     else if (item.getItemId() == 5) showLinks(host, composer);
                     else if (item.getItemId() == 6) openSelectionLink(host, composer, snapshot);
+                    else if (item.getItemId() == 8) startNavigation(composer);
                     else if (item.getItemId() == 7) inspectNavigation(host, composer);
                     else if (item.getItemId() == 3) {
                         new android.app.AlertDialog.Builder(host)
@@ -214,9 +221,77 @@ public final class HandwritingLinkProbe {
             Log.i(TAG, "R5.2 entry clicked");
         }
 
+        void stopNavigation() {
+            if (navigationOverlay != null) root.removeView(navigationOverlay);
+            navigationOverlay = null;
+            navigationComposer = null;
+        }
+
+        void startNavigation(Object composer) throws Exception {
+            stopNavigation();
+            String note = NoteOutline.selectionAnchor(composer)[0];
+            verifyNote(host, composer, note);
+            if (repository(host).load(note).size() == 0) {
+                Toast.makeText(host, "尚未创建手写链接", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Object cv = navigationField(composer, "mView");
+            Object wrapper = navigationField(cv, "mView");
+            if (!(wrapper instanceof View)) throw new IllegalStateException("Canvas unavailable");
+            View canvas = (View) wrapper;
+            Rect bounds = screenRect(canvas), rootBounds = screenRect(root);
+            if (bounds == null || rootBounds == null || !bounds.intersect(rootBounds))
+                throw new IllegalStateException("Canvas not visible");
+            android.app.AlertDialog confirm = new android.app.AlertDialog.Builder(host)
+                .setTitle("单次链接导航")
+                .setMessage("确认后点击笔迹区域一次即可尝试跳转。点击空白处、滑动或等待15秒将退出。导航期间画布暂不书写。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始", (d,w) -> {
+                    try {
+                        verifyNote(host, composer, note);
+                        Rect area = screenRect(canvas), rb = screenRect(root);
+                        if (area == null || rb == null || !area.intersect(rb)) return;
+                        int[] origin = new int[2]; root.getLocationOnScreen(origin);
+                        View overlay = new View(host);
+                        overlay.setContentDescription("单次手写链接导航，点击或滑动退出");
+                        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(area.width(), area.height(), Gravity.TOP | Gravity.LEFT);
+                        lp.leftMargin = area.left-origin[0]; lp.topMargin = area.top-origin[1];
+                        navigationOverlay = overlay; navigationComposer = composer;
+                        final float[] down = new float[2];
+                        final boolean[] valid = {false};
+                        overlay.setOnTouchListener((v,event) -> {
+                            int action = event.getActionMasked();
+                            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                                down[0]=event.getRawX(); down[1]=event.getRawY(); valid[0]=true;
+                            } else if (action == android.view.MotionEvent.ACTION_POINTER_DOWN || action == android.view.MotionEvent.ACTION_CANCEL) {
+                                valid[0]=false; stopNavigation();
+                            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                                if (Math.hypot(event.getRawX()-down[0],event.getRawY()-down[1]) >
+                                    android.view.ViewConfiguration.get(host).getScaledTouchSlop()) valid[0]=false;
+                            } else if (action == android.view.MotionEvent.ACTION_UP) {
+                                stopNavigation();
+                                if (valid[0] && Math.hypot(event.getRawX()-down[0],event.getRawY()-down[1]) <= android.view.ViewConfiguration.get(host).getScaledTouchSlop()) {
+                                    try {
+                                        int[] xy = new int[2]; canvas.getLocationOnScreen(xy);
+                                        navigateAt(host, composer, note, event.getRawX()-xy[0], event.getRawY()-xy[1]);
+                                    } catch (Exception e) { linkError(host,e); }
+                                }
+                            }
+                            return true;
+                        });
+                        root.addView(overlay, lp);
+                        button.bringToFront();
+                        overlay.postDelayed(() -> { if (navigationOverlay == overlay) stopNavigation(); }, 15000);
+                        Toast.makeText(host, "请点击链接笔迹", Toast.LENGTH_SHORT).show();
+                    } catch (Exception e) { stopNavigation(); linkError(host,e); }
+                }).create();
+            confirm.show();
+        }
+
         void dispose() {
             if (disposed) return;
             disposed = true;
+            stopNavigation();
             if (popup != null) popup.dismiss();
             if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnPreDrawListener(this);
             root.removeOnAttachStateChangeListener(this);
@@ -226,6 +301,42 @@ public final class HandwritingLinkProbe {
         }
         @Override public void onViewAttachedToWindow(View v) {}
         @Override public void onViewDetachedFromWindow(View v) { dispose(); }
+    }
+
+    private static void navigateAt(Activity host, Object composer, String note, float x, float y) throws Exception {
+        verifyNote(host, composer, note);
+        Object cv = navigationField(composer, "mView");
+        Object wrapper = navigationField(cv, "mView");
+        Object zoom = call(wrapper, "getNoteZoomScroller");
+        Object helper = navigationField(navigationField(cv, "mScrollZoomManager"), "mSpenWNoteHelper");
+        Object doc = navigationField(composer, "mSpenWNote");
+        android.graphics.PointF point = (android.graphics.PointF) zoom.getClass()
+            .getMethod("convertViewPointIntoContentPoint", android.graphics.PointF.class)
+            .invoke(zoom, new android.graphics.PointF(x,y));
+        int i = ((Number) helper.getClass().getMethod("getPageIndexByXY",float.class,float.class)
+            .invoke(helper,point.x,point.y)).intValue();
+        String[] ids = pageIds(composer);
+        if (i < 0 || i >= ids.length) return;
+        Object page = doc.getClass().getMethod("getPage",int.class).invoke(doc,i);
+        if (!ids[i].equals(call(page,"getId"))) throw new IllegalStateException("Page identity mismatch");
+        android.graphics.Point offset = (android.graphics.Point) call(page,"getOffset");
+        float width = ((Number)call(page,"getWidth")).floatValue();
+        float height = ((Number)call(page,"getHeight")).floatValue();
+        if (width <= 0 || height <= 0 || offset == null) return;
+        float u=(point.x-offset.x)/width, v=(point.y-offset.y)/height;
+        if (!Float.isFinite(u)||!Float.isFinite(v)||u<0||u>1||v<0||v>1) {
+            Toast.makeText(host,"点击位置不在页面内",Toast.LENGTH_SHORT).show(); return;
+        }
+        HandwritingLink link=repository(host).load(note).findAt(ids[i],u,v);
+        if (link == null) {
+            Toast.makeText(host,"未命中链接：第 "+(i+1)+" 页 ("+String.format(java.util.Locale.ROOT,"%.3f, %.3f",u,v)+")",Toast.LENGTH_LONG).show(); return;
+        }
+        int target=Arrays.asList(pageIds(composer)).indexOf(link.targetPageId);
+        if (target<0) throw new IllegalStateException("Target deleted");
+        call(call(composer,"getObjectManager"),"clearSelectObject");
+        Object scroll=call(call(composer,"getComposerControllerManager"),"getScrollController");
+        scroll.getClass().getMethod("goToPage",int.class).invoke(scroll,target);
+        Toast.makeText(host,link.label+" → 第 "+(target+1)+" 页",Toast.LENGTH_SHORT).show();
     }
 
     private static HandwritingLinkRepository repository(Activity host) {
