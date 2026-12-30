@@ -306,20 +306,28 @@ public final class HandwritingLinkProbe {
         Object scroll = call(controllers, "getScrollController");
         Object[] roots = {composer, controllers, scroll};
         for (Object root : roots) {
-            report.append(root.getClass().getSimpleName()).append('\n');
-            java.util.TreeSet<String> names = new java.util.TreeSet<>();
-            for (Method m : root.getClass().getMethods()) {
-                String n = m.getName().toLowerCase(java.util.Locale.ROOT);
-                if (n.contains("zoom") || n.contains("contentpoint") || n.contains("contentrect")
-                        || n.contains("pageview") || n.contains("spen") || n.contains("scrollview")) {
-                    names.add(m.getName() + "/" + m.getParameterTypes().length
-                            + " : " + m.getReturnType().getSimpleName());
+            for (Class<?> cls = root.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+                report.append("\n").append(cls.getSimpleName()).append('\n');
+                for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    String key = (f.getName() + " " + f.getType().getName()).toLowerCase(java.util.Locale.ROOT);
+                    if (!(key.contains("view") || key.contains("scroll") || key.contains("zoom")
+                            || key.contains("spen") || key.contains("composer") || key.contains("page"))) continue;
+                    report.append(f.getName()).append(" : ").append(f.getType().getSimpleName());
+                    try {
+                        f.setAccessible(true);
+                        Object value = f.get(root);
+                        if (value != null) report.append(" = ").append(value.getClass().getName());
+                    } catch (Exception ignored) { report.append(" [unavailable]"); }
+                    report.append('\n');
                 }
-            }
-            int shown = 0;
-            for (String n : names) {
-                if (shown++ >= 25) break;
-                report.append(n).append('\n');
+                for (Method m : cls.getDeclaredMethods()) {
+                    String n = m.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (n.contains("contentpoint") || n.contains("contentrect") || n.contains("zoomscroller")
+                            || n.contains("pageview") || n.contains("spenview"))
+                        report.append(m.getName()).append("/").append(m.getParameterTypes().length)
+                            .append(" : ").append(m.getReturnType().getSimpleName()).append('\n');
+                }
             }
         }
         Log.i(TAG, "R5.8b navigation API candidates: " + report);
