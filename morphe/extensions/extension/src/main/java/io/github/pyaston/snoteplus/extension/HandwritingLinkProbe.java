@@ -172,20 +172,22 @@ public final class HandwritingLinkProbe {
             menu.getMenu().add(0, 1, 0, NoteOutline.outlineOpen(host) ? "关闭笔记大纲" : "打开笔记大纲");
             menu.getMenu().add(0, 2, 1, "将套索选区添加为大纲" + (snapshot.valid ? "（" + snapshot.count + "）" : "（未选中纯笔迹）"))
                     .setEnabled(snapshot.valid);
-            menu.getMenu().add(0, 3, 2, "R5.5 选区坐标诊断");
+            menu.getMenu().add(0, 3, 2, "R5.6 选区坐标诊断");
             menu.setOnDismissListener(m -> { if (popup == m) popup = null; });
             menu.setOnMenuItemClickListener(item -> {
                 try {
                     if (NoteOutline.activeComposer(host) != composer) throw new IllegalStateException("Editor changed");
                     if (item.getItemId() == 3) {
                         new android.app.AlertDialog.Builder(host)
-                            .setTitle("R5.5 选区坐标诊断")
+                            .setTitle("R5.6 选区坐标诊断")
                             .setMessage("对象数：" + snapshot.count + "\n所属页索引：" + snapshot.page
                                 + "\n页面依据：" + snapshot.pageEvidence
                                 + "\n原生页面关联：" + snapshot.association
+                                + "\n页面尺寸：" + snapshot.width + " × " + snapshot.height
+                                + "\n归一化边界：" + snapshot.normalized
                                 + "\n原始边界：" + snapshot.bounds
                                 + "\n几何检查：" + (snapshot.geometryValid ? "通过" : "未通过")
-                                + "\n坐标系尚待验证，暂不创建链接。")
+                                + "\n归一化诊断，暂不创建链接。")
                             .setPositiveButton("确定", null).show();
                     } else if (item.getItemId() == 1) NoteOutline.toggleFromToolbar(composer);
                     else if (item.getItemId() == 2 && snapshot.valid) {
@@ -275,6 +277,8 @@ public final class HandwritingLinkProbe {
         String pageEvidence = "unresolved";
         String pageId;
         String association = "unavailable";
+        RectF normalized;
+        float width, height;
     }
     private static Selection capture(Object composer) {
         Selection selection = new Selection();
@@ -311,50 +315,56 @@ public final class HandwritingLinkProbe {
                 else if (selection.page >= 0 && selection.page != p) mixedPage = true;
                 else selection.page = p;
             }
+            int strokePage = selection.page;
+            selection.page = -1;
             try {
                 Object pages = call(manager, "getSelectedObjectPageList");
                 if (pages instanceof List) {
                     List<?> list = (List<?>) pages;
-                    StringBuilder info = new StringBuilder("size=").append(list.size());
-                    for (int i = 0; i < Math.min(list.size(), 8); i++) {
-                        Object entry = list.get(i);
-                        info.append("; ").append(i).append(":");
-                        if (entry == null) info.append("null");
-                        else {
-                            info.append(entry.getClass().getName());
-                            if (entry instanceof Number) info.append("=").append(entry);
-                            else for (String getter : new String[]{"getPageIndex", "getPageId", "getId", "getWidth", "getHeight"}) {
-                                try {
-                                    Object value = call(entry, getter);
-                                    if (value instanceof Number || value instanceof String)
-                                        info.append(" ").append(getter).append("=").append(value);
-                                } catch (Exception ignored) { }
+                    String id = null;
+                    boolean consistent = list.size() == objects.size() && !list.isEmpty();
+                    for (Object entry : list) {
+                        if (entry == null) { consistent = false; break; }
+                        String next = (String) call(entry, "getId");
+                        float w = ((Number) call(entry, "getWidth")).floatValue();
+                        float h = ((Number) call(entry, "getHeight")).floatValue();
+                        if (next == null || next.isEmpty() || !Float.isFinite(w) || !Float.isFinite(h)
+                                || w <= 0 || h <= 0) { consistent = false; break; }
+                        if (id == null) { id = next; selection.width = w; selection.height = h; }
+                        else if (!id.equals(next) || selection.width != w || selection.height != h) {
+                            consistent = false; mixedPage = true; break;
+                        }
+                    }
+                    selection.association = "size=" + list.size() + ", consistent=" + consistent;
+                    if (consistent && !mixedPage) {
+                        Object pm = call(composer, "getPageManager");
+                        int count = ((Number) call(pm, "getPageCountExcludedDummy")).intValue();
+                        int match = -1;
+                        for (int i = 0; i < count; i++) {
+                            Object pi = pm.getClass().getMethod("getPageInfo", int.class).invoke(pm, i);
+                            if (id.equals(call(pi, "getPageId"))) {
+                                if (match >= 0) { match = -1; break; }
+                                match = i;
                             }
                         }
+                        if (match >= 0 && (strokePage < 0 || strokePage == match)) {
+                            selection.page = match;
+                            selection.pageId = id;
+                            selection.pageEvidence = "SpenWPage UUID + PageInfo";
+                        } else selection.pageEvidence = "native UUID not uniquely matched";
                     }
-                    selection.association = info.toString();
                 }
-            } catch (Exception e) { Log.w(TAG, "R5.5 native page association unavailable", e); }
-            if (unknownPage) selection.page = -1;
-            if (selection.page >= 0 && !mixedPage) {
-                try {
-                    Object pm = call(composer, "getPageManager");
-                    int count = ((Number) call(pm, "getPageCountExcludedDummy")).intValue();
-                    if (selection.page < count) {
-                        Object pi = pm.getClass().getMethod("getPageInfo", int.class).invoke(pm, selection.page);
-                        Object id = call(pi, "getPageId");
-                        if (id instanceof String && !((String) id).isEmpty()) {
-                            selection.pageId = (String) id;
-                            selection.pageEvidence = "stroke index + stable page ID";
-                        }
-                    }
-                } catch (Exception e) { Log.w(TAG, "R5.5 stable page lookup failed", e); }
-            }
-            Log.i(TAG, "R5.5 association " + selection.association + ", evidence=" + selection.pageEvidence
-                    + ", pageId=" + selection.pageId);
+            } catch (Exception e) { Log.w(TAG, "R5.6 native page lookup failed", e); }
             selection.valid = selection.count > 0 && pureStroke && readable && !mixedPage;
+            RectF bounds = selection.bounds;
             selection.geometryValid = selection.valid && selection.pageId != null
-                    && selection.bounds != null && !selection.bounds.isEmpty();
+                    && bounds != null && !bounds.isEmpty() && bounds.left >= 0 && bounds.top >= 0
+                    && bounds.right <= selection.width && bounds.bottom <= selection.height;
+            if (selection.geometryValid) selection.normalized = new RectF(
+                    bounds.left / selection.width, bounds.top / selection.height,
+                    bounds.right / selection.width, bounds.bottom / selection.height);
+            Log.i(TAG, "R5.6 association " + selection.association + ", evidence=" + selection.pageEvidence
+                    + ", normalized=" + selection.normalized);
             Log.i(TAG, "R5.4 geometry page=" + selection.page + ", bounds=" + selection.bounds
                     + ", unknownPage=" + unknownPage + ", mixedPage=" + mixedPage
                     + ", geometryValid=" + selection.geometryValid);
