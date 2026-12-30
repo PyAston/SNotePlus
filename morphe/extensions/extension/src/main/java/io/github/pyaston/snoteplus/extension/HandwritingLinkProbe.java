@@ -273,7 +273,7 @@ public final class HandwritingLinkProbe {
                 android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         target.setAdapter(adapter);
-        target.setSelection(Math.min(source.page + 1, ids.length - 1));
+        target.setSelection(source.page);
         layout.addView(target);
         new android.app.AlertDialog.Builder(host).setTitle("创建手写超链接")
             .setMessage("来源：第 " + (source.page+1) + " 页，" + source.count + " 个笔迹。请选择目标页面。")
@@ -304,8 +304,8 @@ public final class HandwritingLinkProbe {
         for (int i = 0; i < labels.length; i++) {
             HandwritingLink l = index.get(i);
             int src = ids.indexOf(l.sourcePageId), dst = ids.indexOf(l.targetPageId);
-            labels[i] = l.label + "  ·  " + (src < 0 ? "来源已删除" : "第 " + (src+1) + " 页")
-                + " → " + (dst < 0 ? "目标已删除" : "第 " + (dst+1) + " 页");
+            labels[i] = l.label + "\n来源：" + (src < 0 ? "页面已删除" : "第 " + (src+1) + " 页")
+                + "  目标：" + (dst < 0 ? "页面已删除" : "第 " + (dst+1) + " 页");
         }
         android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(host)
             .setTitle("手写超链接列表").setNegativeButton("关闭", null);
